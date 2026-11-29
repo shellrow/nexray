@@ -1,5 +1,8 @@
 # Nexray
 
+[![Latest GitHub release](https://img.shields.io/github/v/release/shellrow/nexray)](https://github.com/shellrow/nexray/releases/latest)
+[![License](https://img.shields.io/github/license/shellrow/nexray)](LICENSE)
+
 Nexray is a native network packet analyzer for macOS, Linux, and Windows, written
 in Rust. Capture traffic or open a pcap/pcapng file, filter packets, and inspect
 protocol fields alongside their bytes.
@@ -152,31 +155,6 @@ omit payloads.
 
 See [data handling and limits](docs/security.md) for parser, memory, and recovery
 limits.
-
-## Contributing
-
-Bug reports and focused pull requests are welcome. Include your OS, reproduction
-steps, and expected behavior. Use a minimal synthetic capture when packet data
-is needed; remove sensitive information before sharing files.
-
-The Rust workspace separates capture, parsing, filtering, storage, flow analysis,
-statistics, file I/O, and the UI into crates under `crates/`. Run the checks before
-submitting changes:
-
-```sh
-cargo run --locked -p xtask -- check
-```
-
-This runs formatting, tests, Clippy, documentation checks, standalone fuzz and
-benchmark compilation, and memory regression scenarios. See
-[fuzzing](fuzz/README.md) and [benchmarks](benchmarks/README.md) for targeted runs.
-
-Generate the crate API reference with `cargo doc --locked --workspace --no-deps`.
-The [live capture example](crates/nexray-capture/examples/live_capture.rs) shows
-how to receive packets without the GUI.
-
-For UI or capture changes, also verify the affected behavior on the target
-operating system. Automated tests do not cover native desktop and capture behavior.
 
 ## License
 
