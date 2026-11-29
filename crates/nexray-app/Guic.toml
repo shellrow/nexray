@@ -43,6 +43,11 @@ publisher = "Foctal"
 category = "DeveloperTool"
 license-file = "../../LICENSE"
 
+[platform.windows.build.windows-resources]
+icon = "../../packaging/icons/nexray.ico"
+company-name = "Foctal"
+use-dependency-manifest = true
+
 [platform.windows.backend.cargo-packager]
 msix-publisher = "CN=9AFE89F1-7584-4DF8-95AD-66CFCE94E1C0"
 # GUIC derives the four-part MSIX version from the Cargo package version.

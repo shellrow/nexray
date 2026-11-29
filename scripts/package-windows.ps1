@@ -42,7 +42,10 @@ if ($Store) {
     }
     $Target = 'x86_64-pc-windows-msvc'
     $Formats = @('msix')
-    if (-not $DryRun -and $IdentityName -cnotmatch '^[A-Za-z0-9.-]{3,50}$') {
+    if (-not $IdentityName -and -not $PSBoundParameters.ContainsKey('IdentityName')) {
+        $IdentityName = 'Foctal.Nexray'
+    }
+    if ($IdentityName -cnotmatch '^[A-Za-z0-9.-]{3,50}$') {
         throw 'Set IdentityName to the Nexray Package/Identity/Name from Partner Center (see docs/packaging.md).'
     }
     if ($PSBoundParameters.ContainsKey('StoreVersion')) {
@@ -109,11 +112,33 @@ function New-StorePackage($Report, [string]$MakeAppx) {
         $manifestPath = Join-Path $payload 'AppxManifest.xml'
         $manifest = New-Object System.Xml.XmlDocument
         $manifest.Load($manifestPath)
+        $app = $manifest.Package.Applications.Application
+        if ($manifest.Package.Properties.DisplayName -cne 'Nexray' -or $app.VisualElements.DisplayName -cne 'Nexray') {
+            throw 'The package and application display names must match the Store reservation for Nexray.'
+        }
         $identity = $manifest.Package.Identity
         $identity.SetAttribute('Name', $IdentityName)
         if ($Publisher) { $identity.SetAttribute('Publisher', $Publisher) }
         if ($StoreVersion) { $identity.SetAttribute('Version', $StoreVersion) }
         if ($PublisherDisplayName) { $manifest.Package.Properties.PublisherDisplayName = $PublisherDisplayName }
+        # Explorer should launch one instance per capture file selected by the user.
+        $uap = 'http://schemas.microsoft.com/appx/manifest/uap/windows10'
+        foreach ($association in @($manifest.GetElementsByTagName('FileTypeAssociation', $uap))) {
+            $document = $manifest.CreateElement('uap3', 'FileTypeAssociation', "$uap/3")
+            foreach ($attribute in $association.Attributes) {
+                [void]$document.Attributes.Append($attribute.CloneNode($true))
+            }
+            $document.SetAttribute('MultiSelectModel', 'Document')
+            while ($association.FirstChild) { [void]$document.AppendChild($association.FirstChild) }
+            [void]$association.ParentNode.ReplaceChild($document, $association)
+        }
+
+        # The native MSVC build uses the retail desktop runtime supplied by the Store.
+        $runtime = $manifest.CreateElement('PackageDependency', $manifest.DocumentElement.NamespaceURI)
+        $runtime.SetAttribute('Name', 'Microsoft.VCLibs.140.00.UWPDesktop')
+        $runtime.SetAttribute('Publisher', 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US')
+        $runtime.SetAttribute('MinVersion', '14.0.24217.0')
+        [void]$manifest.Package.Dependencies.AppendChild($runtime)
         $manifest.Save($manifestPath)
 
         # MakeAppx regenerates these footprint files from the final manifest and payload.

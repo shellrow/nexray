@@ -19,6 +19,9 @@ nexray-ui = { path = "../nexray-ui" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[build-dependencies]
+guic-build = "0.1.0"
+
 [dev-dependencies]
 tempfile.workspace = true
 

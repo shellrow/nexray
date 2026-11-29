@@ -40,8 +40,9 @@ Npcap SDK and import library are not required to build Nexray. If Npcap is
 configured for administrator-only access, ask your administrator about capture
 permissions. Loopback and raw-IP tunnel capture are not supported.
 
-The executable may require the Microsoft Visual C++ Redistributable matching
-its architecture. See [packaging](packaging.md) for distribution prerequisites.
+The Store package declares the Visual C++ desktop runtime as a dependency.
+Standalone builds may require the Microsoft Visual C++ Redistributable
+matching their architecture. See [packaging](packaging.md) for distribution prerequisites.
 
 See the [README](../README.md#build-and-launch) for build commands, filters,
 capture options, and saving sessions.
