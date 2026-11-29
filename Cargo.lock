@@ -2205,6 +2205,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "guic-build"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd4dbca26089b00abf2094fd6d4978040fce71403a28e928965b575c19152a5c"
+dependencies = [
+ "anyhow",
+ "embed-resource",
+ "schemars",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "guic-charts"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3729,6 +3743,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "guic",
+ "guic-build",
  "guic-gpui",
  "guic-gpui-platform",
  "nexray-ui",

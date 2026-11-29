@@ -466,10 +466,33 @@ impl SettingsFile {
     }
 }
 
-fn settings_path() -> Option<PathBuf> {
+fn project_dirs() -> Option<ProjectDirs> {
+    ProjectDirs::from("com", "foctal", "nexray")
+}
+
+// Builds before the first release used a different settings and recovery location.
+fn prerelease_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("dev", "shellrow", "Nexray")
+}
+
+fn settings_path() -> Option<PathBuf> {
+    project_dirs()
         .map(|directories| directories.config_dir().join("settings.json"))
         .filter(|path| path.is_absolute())
+}
+
+// Save to the current path even when reading settings from a pre-release build.
+fn settings_read_path(current: &Path) -> PathBuf {
+    if matches!(current.try_exists(), Ok(false))
+        && let Some(previous) =
+            prerelease_dirs().map(|dirs| dirs.config_dir().join("settings.json"))
+        && previous.is_absolute()
+        && previous != current
+        && previous.is_file()
+    {
+        return previous;
+    }
+    current.to_owned()
 }
 
 // Check before opening special files, then check the actual descriptor as well.
@@ -501,7 +524,7 @@ fn require_regular_file(metadata: &fs::Metadata) -> std::io::Result<()> {
 
 pub fn saved_window_placement() -> Option<WindowPlacement> {
     settings_path()
-        .and_then(|path| SettingsFile::load(&path).ok())
+        .and_then(|path| SettingsFile::load(&settings_read_path(&path)).ok())
         .and_then(|settings| settings.settings.window)
         .filter(|window| window.width >= 900 && window.height >= 600)
 }
@@ -981,7 +1004,7 @@ impl std::io::Write for RecoveryFile {
 type RecoveryWriter = PcapNgStreamWriter<RecoveryFile>;
 
 fn recovery_directory() -> Option<PathBuf> {
-    ProjectDirs::from("dev", "shellrow", "Nexray")
+    project_dirs()
         .map(|directories| directories.data_local_dir().join("recovery"))
         .filter(|path| path.is_absolute())
 }
@@ -1058,7 +1081,14 @@ fn discover_recovery_files() -> Vec<PathBuf> {
     let Some(directory) = recovery_directory() else {
         return Vec::new();
     };
-    discover_recovery_files_in(&directory)
+    let mut files = discover_recovery_files_in(&directory);
+    if let Some(previous) = prerelease_dirs().map(|dirs| dirs.data_local_dir().join("recovery"))
+        && previous.is_absolute()
+        && previous != directory
+    {
+        files.extend(discover_recovery_files_in(&previous));
+    }
+    files
 }
 
 fn discover_recovery_files_in(directory: &Path) -> Vec<PathBuf> {
@@ -1639,7 +1669,7 @@ impl NexrayRoot {
         let settings_path = settings_path();
         let (settings_file, settings_warning) = services
             .settings
-            .load_with_recovery(settings_path.as_deref());
+            .load_with_recovery(settings_path.as_deref().map(settings_read_path).as_deref());
         let display_filter_input = cx.new(|cx| {
             TextInput::new("display-filter", cx)
                 .placeholder("Display filter, e.g. tcp.dst_port == 443")
@@ -6008,6 +6038,50 @@ pub fn hex_rows(bytes: &[u8], bytes_per_row: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_application_id_and_prerelease_data() {
+        const CHILD: &str = "NEXRAY_TEST_APP_SUPPORT";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let home = tempfile::tempdir().expect("temporary home");
+            let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "tests::macos_application_id_and_prerelease_data"])
+                .env("HOME", home.path())
+                .env(CHILD, home.path())
+                .status()
+                .expect("run with an isolated home");
+            assert!(result.success());
+            return;
+        };
+
+        let support = PathBuf::from(home).join("Library/Application Support");
+        let current = support.join("com.foctal.nexray/settings.json");
+        assert_eq!(settings_path().as_ref(), Some(&current));
+        let previous = support.join("dev.shellrow.Nexray");
+        fs::create_dir_all(previous.join("recovery")).expect("pre-release directories");
+        let old_settings = previous.join("settings.json");
+        SettingsFile::default()
+            .save(&old_settings)
+            .expect("old settings");
+        assert_eq!(settings_read_path(&current), old_settings);
+        SettingsFile::default()
+            .save(&current)
+            .expect("new settings");
+        assert_eq!(settings_read_path(&current), current);
+
+        let capture = previous.join("recovery/session.pcapng");
+        fs::write(
+            &capture,
+            include_bytes!("../../../assets/samples/example.pcap"),
+        )
+        .expect("capture");
+        assert_eq!(discover_recovery_files(), vec![capture]);
+        assert_eq!(
+            recovery_directory(),
+            Some(support.join("com.foctal.nexray/recovery"))
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -31,10 +31,6 @@ The screenshots show synthetic traffic with documentation addresses and example 
 
 *Statistics for the same sample capture.*
 
-Nexray uses [GUIC](https://github.com/foctal/guic) for the native UI,
-[nex](https://github.com/shellrow/nex) for packet capture and parsing, and
-[netdev](https://github.com/shellrow/netdev) for interface discovery.
-
 ## Build from source
 
 Build with Rust 1.95.0. `rust-toolchain.toml` selects the toolchain automatically
@@ -72,8 +68,7 @@ Run `cargo run --locked` to start at interface selection. To open your own file:
 cargo run --locked -- path/to/capture.pcapng
 ```
 
-The executable is `target/debug/nexray` (`nexray.exe` on Windows). See
-[packaging](docs/packaging.md) for platform packages and signing instructions.
+The executable is `target/debug/nexray` (`nexray.exe` on Windows).
 
 ## Usage
 
