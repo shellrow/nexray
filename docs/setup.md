@@ -42,7 +42,7 @@ permissions. Loopback and raw-IP tunnel capture are not supported.
 
 The Store package declares the Visual C++ desktop runtime as a dependency.
 Standalone builds may require the Microsoft Visual C++ Redistributable
-matching their architecture. See [packaging](packaging.md) for distribution prerequisites.
+matching their architecture.
 
 See the [README](../README.md#build-and-launch) for build commands, filters,
 capture options, and saving sessions.

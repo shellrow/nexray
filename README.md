@@ -68,8 +68,7 @@ Run `cargo run --locked` to start at interface selection. To open your own file:
 cargo run --locked -- path/to/capture.pcapng
 ```
 
-The executable is `target/debug/nexray` (`nexray.exe` on Windows). See
-[packaging](docs/packaging.md) for platform packages and signing instructions.
+The executable is `target/debug/nexray` (`nexray.exe` on Windows).
 
 ## Usage
 

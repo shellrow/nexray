@@ -25,7 +25,7 @@ Usage: package-$platform.sh [--release] [--inspect | --check] [--dry-run]
   -h, --help      Show this help.
 
 macOS release builds read NEXRAY_SIGNING_IDENTITY and NEXRAY_NOTARY_PROFILE.
-Custom macOS builds use the signing settings in Guic.toml. See docs/packaging.md.
+Custom macOS builds use the signing settings in Guic.toml.
 HELP
 }
 fail() { echo "Error: $*" >&2; exit 2; }

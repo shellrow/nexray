@@ -46,7 +46,7 @@ if ($Store) {
         $IdentityName = 'Foctal.Nexray'
     }
     if ($IdentityName -cnotmatch '^[A-Za-z0-9.-]{3,50}$') {
-        throw 'Set IdentityName to the Nexray Package/Identity/Name from Partner Center (see docs/packaging.md).'
+        throw 'Set IdentityName to the Nexray Package/Identity/Name from Partner Center.'
     }
     if ($PSBoundParameters.ContainsKey('StoreVersion')) {
         if ($StoreVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\.0$' -or
