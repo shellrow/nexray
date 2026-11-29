@@ -218,6 +218,8 @@ fn main() -> ExitCode {
                 },
             );
         let options = WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some("com.foctal.nexray".into()),
             window_min_size: Some(size(px(900.0), px(600.0))),
             window_bounds: Some(WindowBounds::Windowed(window_bounds)),
             titlebar: Some(gpui::TitlebarOptions {

@@ -156,9 +156,10 @@ fn package(target: Option<&str>, output: &Path) -> Result<()> {
         fs::write(contents.join("Info.plist"), plist)?;
         stage_project_license(Path::new("."), &contents.join("Resources"))?;
     } else if target_name.contains("linux") {
+        fs::copy("packaging/icons/nexray.png", destination.join("nexray.png"))?;
         fs::copy(
-            "packaging/linux/dev.shellrow.nexray.desktop",
-            destination.join("dev.shellrow.nexray.desktop"),
+            "packaging/linux/com.foctal.nexray.desktop",
+            destination.join("com.foctal.nexray.desktop"),
         )?;
         fs::copy(
             "packaging/linux/nexray-mime.xml",
