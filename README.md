@@ -1,5 +1,8 @@
 # Nexray
 
+[![Latest GitHub release](https://img.shields.io/github/v/release/shellrow/nexray)](https://github.com/shellrow/nexray/releases/latest)
+[![License](https://img.shields.io/github/license/shellrow/nexray)](LICENSE)
+
 Nexray is a native network packet analyzer for macOS, Linux, and Windows, written
 in Rust. Capture traffic or open a pcap/pcapng file, filter packets, and inspect
 protocol fields alongside their bytes.
