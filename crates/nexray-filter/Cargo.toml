@@ -1,0 +1,19 @@
+[package]
+name = "nexray-filter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexray-packet = { path = "../nexray-packet" }
+nexray-core = { path = "../nexray-core" }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+bytes.workspace = true

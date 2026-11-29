@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.tcpdump.pcap">
+    <comment>Packet capture</comment><glob pattern="*.pcap"/><glob pattern="*.cap"/>
+  </mime-type>
+  <mime-type type="application/x-pcapng">
+    <comment>Next-generation packet capture</comment><glob pattern="*.pcapng"/>
+  </mime-type>
+</mime-info>

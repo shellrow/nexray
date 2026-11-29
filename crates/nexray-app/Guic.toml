@@ -1,0 +1,52 @@
+schema-version = 1
+
+[app]
+identifier = "dev.shellrow.nexray"
+product-name = "Nexray"
+
+[build]
+package = "nexray"
+bin = "nexray"
+profile = "release"
+
+[bundle]
+icons = ["../../packaging/icons/nexray.png", "../../packaging/icons/nexray.ico"]
+resource-contract = "application-managed-v1"
+
+[[bundle.resources]]
+source = "../../LICENSE"
+destination = "LICENSE"
+
+[bundle.formats]
+macos = ["app", "dmg"]
+windows = ["nsis"]
+linux = ["deb", "appimage"]
+
+[[bundle.file-associations]]
+extensions = ["pcap", "cap"]
+name = "Packet Capture"
+description = "Network packet capture"
+mime-type = "application/vnd.tcpdump.pcap"
+
+[[bundle.file-associations]]
+extensions = ["pcapng"]
+name = "Next-generation Packet Capture"
+description = "Next-generation network packet capture"
+mime-type = "application/x-pcapng"
+
+[signing]
+code-signing = "off"
+notarization = "off"
+
+[backend.cargo-packager]
+publisher = "shellrow"
+category = "DeveloperTool"
+license-file = "../../LICENSE"
+
+[platform.windows.backend.cargo-packager]
+# Unsigned package identity; match this to the certificate subject before signing.
+msix-publisher = "CN=shellrow"
+
+[platform.linux.backend.cargo-packager]
+# Baseline for Debian/Ubuntu; verify imports on the actual packaging host.
+deb-depends = ["libc6", "libgcc-s1", "libstdc++6", "libfontconfig1", "libwayland-client0", "libxkbcommon0", "libxkbcommon-x11-0", "libxcb1", "libvulkan1"]

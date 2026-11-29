@@ -1,0 +1,17 @@
+[package]
+name = "nexray-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nexray-core = { path = "../nexray-core" }
+parking_lot.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+bytes.workspace = true

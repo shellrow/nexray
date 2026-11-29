@@ -1,0 +1,24 @@
+[package]
+name = "nexray-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes.workspace = true
+crossbeam-channel.workspace = true
+futures-util.workspace = true
+futures-channel.workspace = true
+futures-executor.workspace = true
+netdev.workspace = true
+nex-core.workspace = true
+nex-datalink.workspace = true
+nexray-core = { path = "../nexray-core" }
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

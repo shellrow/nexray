@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nexray
+Comment=Inspect network packet captures
+Exec=nexray %f
+Terminal=false
+Categories=Network;Monitor;
+MimeType=application/vnd.tcpdump.pcap;application/x-pcapng;
+StartupNotify=true

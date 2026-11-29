@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexray-app",
+    "crates/nexray-core",
+    "crates/nexray-capture",
+    "crates/nexray-packet",
+    "crates/nexray-filter",
+    "crates/nexray-flow",
+    "crates/nexray-store",
+    "crates/nexray-file",
+    "crates/nexray-stats",
+    "crates/nexray-ui",
+    "xtask",
+]
+default-members = ["crates/nexray-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/shellrow/nexray"
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = { version = "1", features = ["serde"] }
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+directories = "6"
+futures-util = "0.3"
+futures-channel = "0.3"
+futures-executor = "0.3"
+# Nexray manages desktop services itself; GUIC's native services are opt-in here.
+guic = { version = "0.7.0", default-features = false, features = ["components", "icons", "assets", "data-table", "tree", "dock", "charts"] }
+gpui = { package = "guic-gpui", version = "=0.7.0" }
+gpui-platform = { version = "=0.7.0", package = "guic-gpui-platform" }
+netdev = { version = "0.47.0", features = ["serde"] }
+nex-core = "0.28.0"
+nex-datalink = { version = "0.28.0", features = ["async"] }
+nex-packet = "0.28.0"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

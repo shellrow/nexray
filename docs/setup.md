@@ -1,0 +1,47 @@
+# Platform setup
+
+Offline file analysis does not require packet-capture privileges. Live capture
+requires access to the operating system's capture backend. Use an interface on
+which you have permission to capture traffic.
+
+## macOS
+
+Install the Xcode command line tools and the Rust toolchain selected by
+`rust-toolchain.toml`. Live capture requires access to BPF devices; ask your
+administrator to configure that access. Loopback and raw-IP point-to-point
+interfaces are not supported.
+
+## Linux
+
+On Ubuntu 24.04, install the build dependencies:
+
+```sh
+sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
+```
+
+Run Nexray from an X11 or Wayland desktop session. Live capture requires
+raw-packet privileges. An administrator can grant access to the installed
+binary through file capabilities; avoid running the whole GUI as root.
+Replacing or rebuilding the binary can remove those capabilities.
+
+File dialogs use the desktop portal. If file capabilities prevent portal
+access, install `zenity` (`sudo apt install zenity` on Ubuntu). Nexray uses
+it as a fallback when the portal denies access.
+
+Linux loopback is supported; raw-IP point-to-point interfaces are not.
+
+## Windows
+
+Use an MSVC Rust toolchain, Visual Studio C++ build tools, and a Windows SDK.
+Build from a Visual Studio developer shell if the tools are not on PATH.
+
+Live capture requires a separately installed Npcap-compatible runtime. The
+Npcap SDK and import library are not required to build Nexray. If Npcap is
+configured for administrator-only access, ask your administrator about capture
+permissions. Loopback and raw-IP tunnel capture are not supported.
+
+The executable may require the Microsoft Visual C++ Redistributable matching
+its architecture. See [packaging](packaging.md) for distribution prerequisites.
+
+See the [README](../README.md#build-and-launch) for build commands, filters,
+capture options, and saving sessions.

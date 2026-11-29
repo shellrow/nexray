@@ -1,0 +1,40 @@
+[advisories]
+version = 2
+yanked = "deny"
+# Accepted for the initial release; reassess when updating the dependency graph.
+# Only these maintenance advisories are exempted, not future vulnerabilities.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names moved into zbus; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant moved into zbus; accepted for the initial release." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive moved into zbus; accepted for the initial release." },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Zlib",
+    "bzip2-1.0.6",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

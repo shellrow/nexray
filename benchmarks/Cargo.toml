@@ -1,0 +1,25 @@
+[package]
+name = "nexray-benchmarks"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+bytes = "1"
+memory-stats = "1.2"
+criterion = { version = "0.8.2", features = ["html_reports"] }
+nexray-core = { path = "../crates/nexray-core" }
+nexray-file = { path = "../crates/nexray-file" }
+nexray-filter = { path = "../crates/nexray-filter" }
+nexray-flow = { path = "../crates/nexray-flow" }
+nexray-packet = { path = "../crates/nexray-packet" }
+nexray-store = { path = "../crates/nexray-store" }
+nexray-stats = { path = "../crates/nexray-stats" }
+nexray-ui = { path = "../crates/nexray-ui" }
+
+[workspace]
+members = ["."]
+
+[[bench]]
+name = "production"
+harness = false
