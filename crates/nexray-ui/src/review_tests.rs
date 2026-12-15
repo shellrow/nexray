@@ -982,3 +982,177 @@ fn analysis_paginator_jumps_to_a_page_and_clamps_after_retention(cx: &mut TestAp
     );
     assert_eq!(analysis_page_bounds(0, 2), (0, 0));
 }
+
+#[gpui::test]
+fn pending_decode_requires_confirmation_even_before_first_append(cx: &mut TestAppContext) {
+    let root = root(cx);
+    let (_, window_cx) =
+        cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    window_cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            let mut session = live_session();
+            session.decode_worker = Some(std::thread::spawn(|| {}));
+            root.live_session = Some(session);
+            assert!(!root.request_window_close(window, cx));
+            assert!(root.close_prompt_open);
+        });
+    });
+    cx.simulate_prompt_answer("Cancel");
+    cx.executor().run_until_parked();
+    root.update(cx, |root, _| assert!(root.live_session.is_some()));
+}
+
+#[gpui::test]
+fn stale_save_dialog_cannot_overwrite_another_session(cx: &mut TestAppContext) {
+    let root = root(cx);
+    let directory = tempfile::tempdir().expect("directory");
+    let destination = directory.path().join("existing.pcapng");
+    fs::write(&destination, b"original").expect("fixture");
+    root.update(cx, |root, cx| {
+        let session = live_session();
+        session.store.append(super::tests::synthetic_record(1));
+        root.live_session = Some(session);
+        root.save_capture_as(ExportScope::EntireSession, true, cx);
+        root.live_session = Some(live_session());
+    });
+    cx.simulate_new_path_selection(|_| Some(destination.clone()));
+    cx.background_executor.run_until_parked();
+    cx.executor().run_until_parked();
+    assert_eq!(fs::read(destination).expect("destination"), b"original");
+}
+
+#[gpui::test]
+fn saving_recovered_prefix_preserves_incomplete_original(cx: &mut TestAppContext) {
+    let root = root(cx);
+    let directory = tempfile::tempdir().expect("directory");
+    let recovery = directory.path().join("interrupted.pcapng");
+    let saved = directory.path().join("complete.pcapng");
+    let mut bytes =
+        include_bytes!("../../nexray-file/tests/fixtures/wireshark-multi.pcapng").to_vec();
+    bytes.pop();
+    fs::write(&recovery, &bytes).expect("fixture");
+    root.update(cx, |root, cx| {
+        root.recovery_files = vec![recovery.clone()];
+        root.recover_latest_capture(cx);
+    });
+    cx.background_executor.run_until_parked();
+    cx.executor().run_until_parked();
+    root.update(cx, |root, cx| {
+        assert!(root.session.as_ref().expect("recovered").recovery_truncated);
+        root.save_capture(ExportScope::EntireSession, cx);
+    });
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.background_executor.run_until_parked();
+    cx.executor().run_until_parked();
+    assert_eq!(
+        SessionModel::open(&saved, RetentionPolicy::default())
+            .expect("saved prefix")
+            .store
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(recovery).expect("original"), bytes);
+}
+
+#[test]
+fn future_settings_are_left_in_place() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("settings.json");
+    let bytes = br#"{"schema_version":2,"future":true}"#;
+    fs::write(&path, bytes).expect("settings");
+    let (_, warning) = load_settings_with_recovery(Some(&path));
+    assert!(warning.is_some());
+    assert_eq!(fs::read(path).expect("original"), bytes);
+}
+
+#[gpui::test]
+fn invalid_filter_supersedes_a_pending_scan(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, cx| {
+        let mut session = live_session();
+        session.store.append(super::tests::synthetic_record(1));
+        session.refresh(TimeDisplayMode::Relative);
+        root.live_session = Some(session);
+        root.start_presentation_scan("frame.number == 2".into(), TimeDisplayMode::Utc, cx);
+        root.start_presentation_scan("tcp &&".into(), TimeDisplayMode::Utc, cx);
+    });
+    cx.background_executor.run_until_parked();
+    cx.executor().run_until_parked();
+    root.update(cx, |root, _| {
+        assert!(root.filter_error.is_some());
+        let session = root.live_session.as_ref().expect("session");
+        assert!(session.view.applied_filter.is_none());
+        assert_eq!(session.table_rows.read().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn filtering_an_empty_capture_keeps_the_first_packet_as_time_origin(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, cx| {
+        root.live_session = Some(live_session());
+        root.start_presentation_scan("frame.len > 0".into(), TimeDisplayMode::Relative, cx);
+    });
+    cx.background_executor.run_until_parked();
+    cx.executor().run_until_parked();
+    root.update(cx, |root, _| {
+        let session = root.live_session.as_mut().expect("session");
+        session.store.append(super::tests::synthetic_record(1));
+        session.refresh(TimeDisplayMode::Relative);
+        assert_eq!(session.table_rows.read()[0].cells[1], "0.000000");
+    });
+}
+
+#[test]
+fn imported_times_match_live_projection_and_respect_cancellation() {
+    let records = [
+        super::tests::synthetic_record(1),
+        super::tests::synthetic_record(2),
+    ];
+    for mode in [
+        TimeDisplayMode::Delta,
+        TimeDisplayMode::Utc,
+        TimeDisplayMode::Local,
+    ] {
+        let rows = RwLock::new(packet_rows_from_records(&records));
+        let cancellation = CancellationToken::default();
+        set_import_time_mode(&rows, mode, &cancellation).expect("times");
+        let expected = packet_rows_with_time(&records, 0, mode);
+        for (row, expected) in rows.read().iter().zip(expected) {
+            assert_eq!(row.cells, expected.cells);
+        }
+        cancellation.cancel();
+        assert!(matches!(
+            set_import_time_mode(&rows, mode, &cancellation),
+            Err(CaptureFileError::Cancelled)
+        ));
+    }
+}
+
+#[test]
+fn documented_filters_match_the_sample_capture() {
+    let session = SessionModel::open(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/example.pcap"),
+        RetentionPolicy::default(),
+    )
+    .expect("bundled sample");
+    let snapshot = session.store.snapshot();
+    assert_eq!(snapshot.records.len(), 636);
+    // Independently checked against TShark using its equivalent field names.
+    for (source, expected) in [
+        ("tcp.dst_port == 80", 160),
+        ("udp && frame.len > 80", 282),
+        (r#"dns && dns.qname == "api.example.com""#, 22),
+    ] {
+        let filter = compile(source).expect("documented filter");
+        assert_eq!(
+            snapshot
+                .records
+                .iter()
+                .filter(|packet| filter.matches(packet))
+                .count(),
+            expected,
+            "{source}"
+        );
+    }
+}

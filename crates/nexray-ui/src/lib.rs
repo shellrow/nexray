@@ -533,21 +533,28 @@ fn load_settings_with_recovery(path: Option<&Path>) -> (SettingsFile, Option<Str
     let Some(path) = path else {
         return (SettingsFile::default(), None);
     };
-    if !path.exists() {
+    if matches!(path.try_exists(), Ok(false)) {
         return (SettingsFile::default(), None);
     }
     match SettingsFile::load(path) {
         Ok(settings) => (settings, None),
         Err(error) => {
-            if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            // A newer schema or a transient read failure is not corruption.
+            if matches!(
+                error,
+                SettingsError::UnsupportedSchema(_) | SettingsError::Io(_)
+            ) || !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+            {
                 return (
                     SettingsFile::default(),
-                    Some(format!("Settings could not be loaded: {error}")),
+                    Some(format!(
+                        "Settings could not be loaded. Changes will not be saved: {error}"
+                    )),
                 );
             }
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map_or(0, |duration| duration.as_secs());
+                .map_or(0, |duration| duration.as_nanos());
             let backup = path.with_extension(format!("corrupt-{timestamp}.json"));
             let warning = match fs::rename(path, &backup) {
                 Ok(()) => format!(
@@ -796,6 +803,12 @@ impl CaptureSessionViewState {
 
     fn reconcile_selection(&mut self) {
         let visible = self.visible_packet_ids.read();
+        if self.selected_packets.is_empty()
+            && self.selected_packet.is_none()
+            && self.selection_anchor.is_none()
+        {
+            return;
+        }
         let visible = visible.iter().copied().collect::<BTreeSet<_>>();
         self.selected_packets.retain(|id| visible.contains(id));
         if self
@@ -921,6 +934,9 @@ impl SessionModel {
             .ok_or(CaptureFileError::Malformed("invalid statistics bucket"))?;
         let mut next_id = 1_u64;
         let mut loaded_bytes = 0_u64;
+        let mut ids = Vec::new();
+        let mut table_rows = VecDeque::new();
+        let mut capture_start = None;
         loop {
             if cancellation.is_cancelled() {
                 return Err(CaptureFileError::Cancelled);
@@ -952,6 +968,9 @@ impl SessionModel {
             statistics.observe(&packet);
             loaded_bytes = loaded_bytes.saturating_add(u64::from(packet.captured_len));
             progress(next_id.saturating_sub(1), loaded_bytes, &packet);
+            ids.push(packet.id);
+            let start = *capture_start.get_or_insert(packet.timestamp.unix_nanos);
+            table_rows.push_back(PacketTableRow::from_packet(&packet, start));
             let outcome = store.append(packet);
             if !outcome.retained || outcome.evicted_packets != 0 {
                 return Err(CaptureFileError::Malformed(
@@ -959,9 +978,7 @@ impl SessionModel {
                 ));
             }
         }
-        let snapshot = store.snapshot();
-        let view = sessions.create_view(CaptureSessionId::new(), snapshot.packet_ids());
-        let table_rows = packet_rows_from_records(&snapshot.records);
+        let view = sessions.create_view(CaptureSessionId::new(), ids.into());
         Ok(Self {
             store,
             flows,
@@ -1328,8 +1345,16 @@ impl LiveSessionModel {
             while visible.front().is_some_and(|id| *id < first_retained) {
                 visible.pop_front();
             }
+            if view.selection_anchor.is_some_and(|id| id < first_retained) {
+                view.selection_anchor = None;
+            }
             while rows.front().is_some_and(|row| row.id < first_retained) {
                 rows.pop_front();
+            }
+            if time_mode == TimeDisplayMode::Delta
+                && let Some(row) = rows.front_mut()
+            {
+                row.cells[PacketColumn::Time.index()] = format_relative_time(0);
             }
         }
         for packet in changes.records.iter() {
@@ -1427,8 +1452,14 @@ impl LiveSessionModel {
         if decode_panicked {
             return Err(CaptureError::WorkerPanicked);
         }
-        if !self.is_dirty() {
-            self.discard_recovery();
+        if !self.is_dirty()
+            && let Some(path) = self.recovery_path.take()
+        {
+            if let Some(destination) = &self.save_destination {
+                remove_recovery_after_save(&path, destination);
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
         Ok(())
     }
@@ -1485,14 +1516,17 @@ impl LiveSessionModel {
         self.save_destination = Some(path.to_path_buf());
         // A failed capture can still have queued packets being decoded. Only
         // joined workers establish that the saved generation is final.
-        if self.handle.is_none() && self.decode_worker.is_none() && !self.is_dirty() {
-            let recovery = self.recovery_path.take();
-            self.discard_recovery();
-            if let Some(recovery) = recovery {
-                remove_recovery_after_save(&recovery, path);
-            }
+        if !self.needs_discard_confirmation()
+            && let Some(recovery) = self.recovery_path.take()
+        {
+            remove_recovery_after_save(&recovery, path);
         }
         true
+    }
+
+    // A saved generation can become stale while a dialog or file load is pending.
+    fn needs_discard_confirmation(&self) -> bool {
+        self.handle.is_some() || self.decode_worker.is_some() || self.is_dirty()
     }
 
     fn is_dirty(&self) -> bool {
@@ -1502,8 +1536,8 @@ impl LiveSessionModel {
 
     fn discard_recovery(&mut self) {
         // Close the writer before unlinking, including on Windows.
-        if self.handle.is_some() {
-            let _ = self.stop();
+        if (self.handle.is_some() || self.decode_worker.is_some()) && self.stop().is_err() {
+            return;
         }
         if let Some(path) = self.recovery_path.take() {
             let _ = fs::remove_file(path);
@@ -1670,6 +1704,9 @@ impl NexrayRoot {
         let (settings_file, settings_warning) = services
             .settings
             .load_with_recovery(settings_path.as_deref().map(settings_read_path).as_deref());
+        // If the original could not be backed up, never overwrite it on exit.
+        let settings_path = settings_path
+            .filter(|path| settings_warning.is_none() || matches!(path.try_exists(), Ok(false)));
         let display_filter_input = cx.new(|cx| {
             TextInput::new("display-filter", cx)
                 .placeholder("Display filter, e.g. tcp.dst_port == 443")
@@ -1746,12 +1783,11 @@ impl NexrayRoot {
             root.recent_errors.push_front(warning);
         }
         apply_theme_preference(root.settings_file.settings.theme, cx);
-        root.settings_file.settings.promiscuous = root.capture_promiscuous;
         if let Some(path) = options.capture_file {
             root.open_capture_path(path, cx);
         }
         if options.start_capture && root.session.is_none() {
-            root.toggle_capture();
+            root.start_capture();
         }
         cx.spawn(async move |this, cx| {
             let mut presented_live_status = None;
@@ -1775,20 +1811,28 @@ impl NexrayRoot {
                             let changed =
                                 session.store.metadata().generation != session.presented_generation;
                             let failed = session.state() == nexray_core::CaptureState::Failed
-                                && this.status_message != "Capture backend stopped unexpectedly";
+                                || session
+                                    .decode_worker
+                                    .as_ref()
+                                    .is_some_and(JoinHandle::is_finished);
                             let at_end = this.packet_scroll.is_scrolled_to_end().unwrap_or(true);
                             session.view.follow_mode =
                                 resume_follow_mode(session.view.follow_mode, at_end);
                             if failed {
-                                this.status_message =
-                                    "Capture backend stopped unexpectedly".to_owned();
+                                let message = match session.stop() {
+                                    Ok(()) => "Capture backend stopped unexpectedly".to_owned(),
+                                    Err(error) => format!("Capture stopped unexpectedly: {error}"),
+                                };
+                                session.refresh(this.settings_file.settings.time_display_mode);
+                                this.report_error(message);
+                                cx.notify();
+                                return;
                             }
                             session.refresh(this.settings_file.settings.time_display_mode);
                             if changed && session.view.follow_mode == FollowMode::FollowingTail {
                                 this.packet_scroll.scroll_to_bottom();
                             }
                             if changed
-                                || failed
                                 || status_changed
                                 || this.save_operation.is_some()
                                 || this.load_operation.is_some()
@@ -1816,15 +1860,12 @@ impl NexrayRoot {
         root
     }
 
-    fn persist_settings(&mut self) -> bool {
-        let Some(path) = &self.settings_path else {
-            return true;
-        };
-        if let Err(error) = self.services.settings.save(&self.settings_file, path) {
+    fn persist_settings(&mut self) {
+        if let Some(path) = &self.settings_path
+            && let Err(error) = self.services.settings.save(&self.settings_file, path)
+        {
             self.report_error(error.to_string());
-            return false;
         }
-        true
     }
 
     fn report_error(&mut self, message: String) {
@@ -1836,12 +1877,20 @@ impl NexrayRoot {
     }
 
     fn remember_recent_file(&mut self, path: PathBuf) {
+        if path.to_str().is_none() || path.as_os_str().len() > 4096 {
+            return;
+        }
         remember_recent(&mut self.settings_file.settings.recent_files, path, 12);
         self.persist_settings();
     }
 
     fn remember_recent_filter(&mut self, filter: String) {
-        remember_recent(&mut self.settings_file.settings.recent_filters, filter, 20);
+        let recent = &mut self.settings_file.settings.recent_filters;
+        remember_recent(recent, filter, 20);
+        // Leave room in the 1 MiB settings file for escaped paths and preferences.
+        while serde_json::to_vec(recent).is_ok_and(|bytes| bytes.len() > 512 * 1024) {
+            recent.pop();
+        }
         self.persist_settings();
     }
 
@@ -1881,14 +1930,12 @@ impl NexrayRoot {
             width: bounds.size.width.as_f32().max(900.0) as u32,
             height: bounds.size.height.as_f32().max(600.0) as u32,
         });
-        if !self.persist_settings() {
-            cx.notify();
-            return false;
-        }
+        // A read-only configuration directory must not trap the user in the app.
+        self.persist_settings();
         let dirty = self
             .live_session
             .as_ref()
-            .is_some_and(LiveSessionModel::is_dirty);
+            .is_some_and(LiveSessionModel::needs_discard_confirmation);
         if !dirty {
             self.cancel_filter();
             return true;
@@ -1902,7 +1949,7 @@ impl NexrayRoot {
             PromptLevel::Warning,
             "Close without saving the capture?",
             Some(
-                "Unsaved packets will be discarded. A recovery capture is kept until you confirm.",
+                "This stops capture and discards unsaved packets, including any still being processed.",
             ),
             &["Cancel", "Discard and Close"],
             cx,
@@ -1969,29 +2016,18 @@ impl NexrayRoot {
             .on_click(cx.listener(|this, _, _, cx| this.show_interfaces(cx)))
     }
 
-    fn toggle_capture(&mut self) {
+    fn start_capture(&mut self) {
         if self.load_operation.is_some() {
             self.report_error(
                 "Wait for the capture file to open or cancel loading first".to_owned(),
             );
             return;
         }
-        if let Some(session) = &mut self.live_session
-            && session.is_running()
-        {
-            match session.stop() {
-                Ok(()) => {
-                    self.status_message = "Capture stopped · session retained in memory".to_owned()
-                }
-                Err(error) => self.report_error(format!("Capture did not stop cleanly: {error}")),
-            }
-            return;
-        }
         let Some(interface) = self.selected_interface.clone() else {
             self.report_error("Select a capture interface first".to_owned());
             return;
         };
-        self.cancel_filter_for_session_change();
+        self.supersede_filter_scan();
         match LiveSessionModel::start(
             &interface,
             self.capture_promiscuous,
@@ -2028,16 +2064,31 @@ impl NexrayRoot {
             cx.notify();
             return;
         }
+        // Decide once. A backend failure between two state reads must not turn
+        // a stop request into a new capture that discards the previous one.
+        if let Some(session) = &mut self.live_session
+            && session.is_running()
+        {
+            match session.stop() {
+                Ok(()) => {
+                    session.refresh(self.settings_file.settings.time_display_mode);
+                    self.status_message = "Capture stopped · session retained in memory".to_owned();
+                }
+                Err(error) => self.report_error(format!("Capture did not stop cleanly: {error}")),
+            }
+            cx.notify();
+            return;
+        }
         let needs_confirmation = self
             .live_session
             .as_ref()
-            .is_some_and(|session| !session.is_running() && session.is_dirty());
+            .is_some_and(LiveSessionModel::needs_discard_confirmation);
         if !needs_confirmation {
             let previous = self
                 .live_session
                 .as_ref()
                 .map(|session| session.view.session_id);
-            self.toggle_capture();
+            self.start_capture();
             if self
                 .live_session
                 .as_ref()
@@ -2068,7 +2119,7 @@ impl NexrayRoot {
                         .live_session
                         .as_ref()
                         .map(|session| session.view.session_id);
-                    this.toggle_capture();
+                    this.start_capture();
                     if this
                         .live_session
                         .as_ref()
@@ -2089,7 +2140,7 @@ impl NexrayRoot {
         let confirmation = self
             .live_session
             .as_ref()
-            .filter(|session| session.is_dirty())
+            .filter(|session| session.needs_discard_confirmation())
             .map(|_| {
                 window.prompt(
                     PromptLevel::Warning,
@@ -2184,7 +2235,7 @@ impl NexrayRoot {
         if self
             .live_session
             .as_ref()
-            .is_none_or(|session| !session.is_dirty())
+            .is_none_or(|session| !session.needs_discard_confirmation())
         {
             self.open_capture_path(path, cx);
             return;
@@ -2238,7 +2289,7 @@ impl NexrayRoot {
                 return;
             }
         };
-        self.cancel_filter_for_session_change();
+        self.supersede_filter_scan();
         let open_path = path.clone();
         let cancellation = CancellationToken::default();
         let progress = Arc::new(Mutex::new(LoadProgress::default()));
@@ -2277,12 +2328,7 @@ impl NexrayRoot {
                         },
                         sessions.as_ref(),
                     )?;
-                    rebuild_table_rows(
-                        &session.store,
-                        &session.view,
-                        &session.table_rows,
-                        time_mode,
-                    );
+                    set_import_time_mode(&session.table_rows, time_mode, &cancellation)?;
                     if cancellation.is_cancelled() {
                         return Err(CaptureFileError::Cancelled);
                     }
@@ -2301,7 +2347,7 @@ impl NexrayRoot {
                 };
                 match result {
                     Ok(session) => {
-                        this.cancel_filter_for_session_change();
+                        this.supersede_filter_scan();
                         if let Some(live) = &mut this.live_session {
                             live.discard_recovery();
                         }
@@ -2357,12 +2403,7 @@ impl NexrayRoot {
                         sessions.as_ref(),
                         true,
                     )?;
-                    rebuild_table_rows(
-                        &session.store,
-                        &session.view,
-                        &session.table_rows,
-                        time_mode,
-                    );
+                    set_import_time_mode(&session.table_rows, time_mode, &cancellation)?;
                     if cancellation.is_cancelled() {
                         return Err(CaptureFileError::Cancelled);
                     }
@@ -2381,7 +2422,7 @@ impl NexrayRoot {
                 };
                 match result {
                     Ok(session) => {
-                        this.cancel_filter_for_session_change();
+                        this.supersede_filter_scan();
                         let mut session = session;
                         session.recovery_source = Some(path.clone());
                         this.live_session = None;
@@ -2462,6 +2503,7 @@ impl NexrayRoot {
             });
             return;
         }
+        let expected_session = self.active_session_id();
         let suggested_name = match scope {
             ExportScope::EntireSession => "capture.pcapng",
             ExportScope::DisplayedPackets => "displayed-packets.pcapng",
@@ -2482,8 +2524,14 @@ impl NexrayRoot {
             self.session
                 .as_ref()
                 .filter(|session| session.recovery_source.is_none())
-                .and_then(|session| session.source.path())
-                .map(Path::to_path_buf)
+                .and_then(|session| match &session.source {
+                    SessionSource::CaptureFile { path, format }
+                        if capture_destination_format(path).as_ref() == Ok(format) =>
+                    {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                })
         };
         let selection = existing
             .is_none()
@@ -2530,6 +2578,10 @@ impl NexrayRoot {
             };
             let started = this
                 .update(cx, |this, cx| {
+                    if !this.check_dialog_session(expected_session) {
+                        cx.notify();
+                        return false;
+                    }
                     if this.save_operation.is_some() {
                         this.report_error(
                             "A save or export operation is already running".to_owned(),
@@ -2538,7 +2590,9 @@ impl NexrayRoot {
                         return false;
                     }
                     if this.live_session.as_ref().is_some_and(|session| {
-                        (session.handle.is_some() || session.decode_worker.is_some())
+                        (session.handle.is_some()
+                            || session.decode_worker.is_some()
+                            || scope != ExportScope::EntireSession)
                             && session
                                 .recovery_path
                                 .as_ref()
@@ -2546,6 +2600,20 @@ impl NexrayRoot {
                     }) {
                         this.report_error(
                             "Choose a destination outside the active recovery file".to_owned(),
+                        );
+                        cx.notify();
+                        return false;
+                    }
+                    if this.session.as_ref().is_some_and(|session| {
+                        (session.recovery_truncated || scope != ExportScope::EntireSession)
+                            && session
+                                .recovery_source
+                                .as_ref()
+                                .is_some_and(|original| same_capture_path(original, &path))
+                    }) {
+                        this.report_error(
+                            "Choose a different file to preserve the original recovery capture"
+                                .to_owned(),
                         );
                         cx.notify();
                         return false;
@@ -2563,19 +2631,11 @@ impl NexrayRoot {
             let (result, generation) = cx
                 .background_executor()
                 .spawn(async move {
-                    let snapshot = source.store.snapshot();
-                    let generation = snapshot.generation;
-                    let records = snapshot
-                        .records
-                        .iter()
-                        .filter(|record| {
-                            source
-                                .included
-                                .as_ref()
-                                .is_none_or(|ids| ids.contains(&record.id))
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
+                    let (metadata, mut records) = source.store.snapshot_records();
+                    let generation = metadata.generation;
+                    if let Some(included) = &source.included {
+                        records.retain(|record| included.contains(&record.id));
+                    }
                     if records.is_empty()
                         || source
                             .included
@@ -2610,9 +2670,12 @@ impl NexrayRoot {
                             if let Some(session) = &mut this.session
                                 && Arc::ptr_eq(&session.store, &source_store)
                             {
-                                if let Some(recovery) = session.recovery_source.take() {
+                                if let Some(recovery) = session.recovery_source.take()
+                                    && !session.recovery_truncated
+                                {
                                     remove_recovery_after_save(&recovery, &path);
                                 }
+                                session.recovery_truncated = false;
                                 session.source = SessionSource::CaptureFile {
                                     path: path.clone(),
                                     format,
@@ -2656,7 +2719,7 @@ impl NexrayRoot {
         }
     }
 
-    fn cancel_filter_for_session_change(&mut self) {
+    fn supersede_filter_scan(&mut self) {
         if let Some(operation) = self.filter_operation.take() {
             operation.cancellation.cancel();
         }
@@ -2678,6 +2741,8 @@ impl NexrayRoot {
         time_mode: TimeDisplayMode,
         cx: &mut Context<Self>,
     ) {
+        // An invalid replacement also supersedes a scan still in flight.
+        self.supersede_filter_scan();
         let compiled = match compile(if source.is_empty() {
             "frame.len >= 0"
         } else {
@@ -2699,9 +2764,6 @@ impl NexrayRoot {
         } else {
             return;
         };
-        if let Some(operation) = &self.filter_operation {
-            operation.cancellation.cancel();
-        }
         let operation_id = self.next_filter_operation_id;
         self.next_filter_operation_id = self.next_filter_operation_id.saturating_add(1);
         let cancellation = CancellationToken::default();
@@ -2723,11 +2785,14 @@ impl NexrayRoot {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let snapshot = store.snapshot();
+                    if cancellation.is_cancelled() {
+                        return None;
+                    }
+                    let (metadata, records) = store.snapshot_records();
                     let mut matching_packets = 0_usize;
                     let ids = scan_progressive(
                         &compiled_for_scan,
-                        &snapshot.records,
+                        &records,
                         &cancellation,
                         8_192,
                         |update| {
@@ -2743,28 +2808,35 @@ impl NexrayRoot {
                     if cancellation.is_cancelled() {
                         return None;
                     }
-                    let included = ids.iter().copied().collect::<BTreeSet<_>>();
-                    let filtered = snapshot
-                        .records
-                        .iter()
-                        .filter(|packet| included.contains(&packet.id))
-                        .collect::<Vec<_>>();
                     let capture_start = capture_start.unwrap_or_else(|| {
-                        snapshot
-                            .records
+                        records
                             .first()
                             .map_or(0, |packet| packet.timestamp.unix_nanos)
                     });
-                    let rows =
-                        packet_rows_with_time(filtered.iter().copied(), capture_start, time_mode);
+                    let mut rows = VecDeque::with_capacity(ids.len());
+                    let mut previous = None;
                     let mut statistics = StatisticsAggregator::new(1_000_000_000)?;
                     let mut flows = FlowAggregator::new();
-                    for packet in filtered {
+                    // scan_progressive emits IDs in the same order as the snapshot.
+                    let mut matches = ids.iter().copied().peekable();
+                    for packet in &records {
                         if cancellation.is_cancelled() {
                             return None;
                         }
-                        statistics.observe(packet);
-                        flows.observe(packet);
+                        if matches.next_if_eq(&packet.id).is_none() {
+                            continue;
+                        }
+                        rows.push_back(PacketTableRow::from_packet_with_time(
+                            packet,
+                            capture_start,
+                            previous,
+                            time_mode,
+                        ));
+                        previous = Some(packet.timestamp.unix_nanos);
+                        if !source_for_scan.is_empty() {
+                            statistics.observe(packet);
+                            flows.observe(packet);
+                        }
                     }
                     Some(FilterResult {
                         capture_start,
@@ -2772,7 +2844,7 @@ impl NexrayRoot {
                         session_id,
                         source: source_for_scan,
                         compiled: compiled_for_scan,
-                        generation: snapshot.generation,
+                        generation: metadata.generation,
                         visible_packet_ids: ids.into_iter().collect(),
                         table_rows: rows,
                         statistics,
@@ -2798,9 +2870,9 @@ impl NexrayRoot {
                 };
                 let source = result.source.clone();
                 if this.install_filter_result(result) {
-                    this.persist_settings();
                     if source.is_empty() {
                         this.status_message = "Display filter cleared".to_owned();
+                        this.persist_settings();
                     } else {
                         this.status_message = format!("Applied display filter: {source}");
                         this.remember_recent_filter(source);
@@ -2828,10 +2900,14 @@ impl NexrayRoot {
             *session.view.visible_packet_ids.write() = result.visible_packet_ids;
             session.view.reconcile_selection();
             *session.table_rows.write() = result.table_rows;
-            session.filtered_statistics = Some(result.statistics);
-            session.filtered_flows = Some(result.flows);
-            session.capture_start.get_or_insert(result.capture_start);
+            let filtered = session.view.applied_filter.is_some();
+            session.filtered_statistics = filtered.then_some(result.statistics);
+            session.filtered_flows = filtered.then_some(result.flows);
+            if result.generation != 0 {
+                session.capture_start.get_or_insert(result.capture_start);
+            }
             session.presented_generation = result.generation;
+            session.refresh(result.time_mode);
             return true;
         }
         if let Some(session) = &mut self.session
@@ -2846,8 +2922,9 @@ impl NexrayRoot {
             *session.view.visible_packet_ids.write() = result.visible_packet_ids;
             session.view.reconcile_selection();
             *session.table_rows.write() = result.table_rows;
-            session.filtered_statistics = Some(result.statistics);
-            session.filtered_flows = Some(result.flows);
+            let filtered = session.view.applied_filter.is_some();
+            session.filtered_statistics = filtered.then_some(result.statistics);
+            session.filtered_flows = filtered.then_some(result.flows);
             return true;
         }
         false
@@ -3467,7 +3544,7 @@ impl NexrayRoot {
                         std::env::consts::ARCH
                     )))
                     .child(Label::new(
-                        "Runtime: GUIC 0.7.0 / GPUI platform 0.7.0 · netdev 0.47 · nex 0.28",
+                        "Runtime: GUIC 0.7.0 / GPUI platform 0.7.0 · netdev 0.48 · nex 0.29",
                     ))
                     .child(Label::new(backend))
                     .child(Label::new(format!("Kernel/backend drops: {}", counters.kernel_dropped.map_or_else(|| "unavailable from the active capture API".to_owned(), |value| value.to_string()))))
@@ -3983,27 +4060,26 @@ fn packet_rows_with_time<'a>(
         .collect()
 }
 
-fn rebuild_table_rows(
-    store: &PacketStore,
-    view: &CaptureSessionViewState,
+// Imported rows are already in capture order. Changing their time column
+// does not require cloning the entire packet store or rebuilding the other cells.
+fn set_import_time_mode(
     rows: &RwLock<VecDeque<PacketTableRow>>,
-    time_mode: TimeDisplayMode,
-) {
-    let snapshot = store.snapshot();
-    let visible = view.visible_packet_ids.read();
-    let visible = visible.iter().copied().collect::<BTreeSet<_>>();
-    let capture_start = snapshot
-        .records
-        .first()
-        .map_or(0, |packet| packet.timestamp.unix_nanos);
-    *rows.write() = packet_rows_with_time(
-        snapshot
-            .records
-            .iter()
-            .filter(|packet| visible.contains(&packet.id)),
-        capture_start,
-        time_mode,
-    );
+    mode: TimeDisplayMode,
+    cancellation: &CancellationToken,
+) -> Result<(), CaptureFileError> {
+    if mode == TimeDisplayMode::Relative {
+        return Ok(());
+    }
+    let mut previous = None;
+    for row in rows.write().iter_mut() {
+        if cancellation.is_cancelled() {
+            return Err(CaptureFileError::Cancelled);
+        }
+        row.cells[PacketColumn::Time.index()] =
+            format_packet_time(row.timestamp_unix_nanos, 0, previous, mode);
+        previous = Some(row.timestamp_unix_nanos);
+    }
+    Ok(())
 }
 
 fn format_relative_time(nanos: i128) -> String {
