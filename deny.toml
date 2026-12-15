@@ -4,6 +4,7 @@ yanked = "deny"
 # Accepted for the initial release; reassess when updating the dependency graph.
 # Only these maintenance advisories are exempted, not future vulnerabilities.
 ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained. GUIC 0.7 and the UI use it for local time. Revisit with the next GUIC upgrade." },
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; accepted for the initial release." },
     { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 is unmaintained; accepted for the initial release." },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained; accepted for the initial release." },
