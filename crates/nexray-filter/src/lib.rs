@@ -1009,7 +1009,7 @@ fn dns_question(packet: &PacketRecord) -> Option<DnsQuestion> {
                 query_type,
             });
         }
-        if length > 63 {
+        if length > 63 || cursor - (offset + 12) + length >= 255 {
             return None;
         }
         labels.push(String::from_utf8_lossy(bytes.get(cursor..cursor + length)?).into_owned());

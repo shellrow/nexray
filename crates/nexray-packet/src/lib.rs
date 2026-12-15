@@ -76,7 +76,9 @@ pub fn decode_packet(
 
 /// Decodes a summary from borrowed Ethernet frame bytes.
 pub fn decode_summary(bytes: &[u8]) -> Result<PacketSummary, ParseError> {
-    let ethernet = EthernetPacket::try_from_buf(bytes)?;
+    // The owned backend parsers copy the entire trailing payload. Pass only
+    // the fixed headers and borrow the remaining frame directly.
+    let ethernet = EthernetPacket::try_from_buf(&bytes[..bytes.len().min(14)])?;
     let mut summary = PacketSummary {
         protocol: ProtocolId::Ethernet,
         source: EndpointSummary {
@@ -91,7 +93,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<PacketSummary, ParseError> {
         ..PacketSummary::default()
     };
 
-    let mut network = ethernet.payload.as_ref();
+    let mut network = &bytes[14..];
     let mut ethertype = ethernet.ethertype();
     for _ in 0..2 {
         if !matches!(
@@ -100,7 +102,7 @@ pub fn decode_summary(bytes: &[u8]) -> Result<PacketSummary, ParseError> {
         ) {
             break;
         }
-        let vlan = VlanPacket::try_from_buf(network)?;
+        let vlan = VlanPacket::try_from_buf(&network[..network.len().min(4)])?;
         summary.vlan_id.get_or_insert(vlan.header.vlan_id);
         summary.protocol = ProtocolId::Vlan;
         summary.info = Arc::from(format!("VLAN {}", vlan.header.vlan_id));
@@ -1396,7 +1398,7 @@ fn dns_name(bytes: &[u8], offset: usize) -> Option<(String, usize)> {
         if length == 0 {
             return Some((labels.join("."), cursor - offset));
         }
-        if length & 0xc0 != 0 || length > 63 {
+        if length > 63 || cursor - offset + length >= 255 {
             return None;
         }
         let label = bytes.get(cursor..cursor.checked_add(length)?)?;
@@ -1470,6 +1472,25 @@ mod tests {
             packet.parse_status,
             PacketParseStatus::Truncated(_)
         ));
+    }
+
+    #[test]
+    fn oversized_dns_names_and_incomplete_answers_are_not_decoded_as_valid() {
+        let mut name = Vec::new();
+        for len in [63, 63, 63, 61] {
+            name.push(len);
+            name.extend(std::iter::repeat_n(b'a', usize::from(len)));
+        }
+        name.push(0);
+        assert_eq!(dns_name(&name, 0).expect("maximum name").1, 255);
+        name[192] += 1;
+        name.push(0);
+        assert!(dns_name(&name, 0).is_none());
+
+        let mut udp = vec![0, 53, 0, 1, 0, 20, 0, 0];
+        udp.extend_from_slice(&[0, 1, 0x80, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0]);
+        let summary = decode_summary(&ip_frame(false, false, 17, &udp)).expect("UDP");
+        assert_eq!(summary.protocol, ProtocolId::Udp);
     }
 
     #[test]
