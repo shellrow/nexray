@@ -9,14 +9,14 @@ repository.workspace = true
 [dependencies]
 guic.workspace = true
 gpui.workspace = true
-nexray-capture = { path = "../nexray-capture" }
-nexray-core = { path = "../nexray-core" }
-nexray-file = { path = "../nexray-file" }
-nexray-filter = { path = "../nexray-filter" }
-nexray-flow = { path = "../nexray-flow" }
-nexray-packet = { path = "../nexray-packet" }
-nexray-stats = { path = "../nexray-stats" }
-nexray-store = { path = "../nexray-store" }
+nexray-capture = { version = "0.1", path = "../nexray-capture" }
+nexray-core = { version = "0.1", path = "../nexray-core" }
+nexray-file = { version = "0.1", path = "../nexray-file" }
+nexray-filter = { version = "0.1", path = "../nexray-filter" }
+nexray-flow = { version = "0.1", path = "../nexray-flow" }
+nexray-packet = { version = "0.1", path = "../nexray-packet" }
+nexray-stats = { version = "0.1", path = "../nexray-stats" }
+nexray-store = { version = "0.1", path = "../nexray-store" }
 crossbeam-channel.workspace = true
 chrono.workspace = true
 directories.workspace = true

@@ -7,8 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-nexray-packet = { path = "../nexray-packet" }
-nexray-core = { path = "../nexray-core" }
+nexray-packet = { version = "0.1", path = "../nexray-packet" }
+nexray-core = { version = "0.1", path = "../nexray-core" }
 serde.workspace = true
 thiserror.workspace = true
 
