@@ -30,7 +30,25 @@ fuzz_target!(|data: &[u8]| {
             packet.source_interface = ingress.source_interface;
             packet.source_timestamp_resolution = ingress.source_timestamp_resolution;
             packet.pcapng = ingress.pcapng;
-            let _ = write_pcapng(std::io::sink(), [packet]);
+            // Isolate one packet so aggregate interface limits cannot reject the export.
+            let mut encoded = Vec::new();
+            write_pcapng(&mut encoded, [packet.clone()]).expect("valid ingress should export");
+            let mut output = CaptureReader::new(Cursor::new(encoded)).expect("output header");
+            let decoded = output
+                .next_packet()
+                .expect("output packet")
+                .expect("one packet");
+            assert_eq!(decoded.bytes, packet.bytes);
+            assert_eq!(decoded.original_len, packet.original_len);
+            assert_eq!(decoded.timestamp, packet.timestamp);
+            assert_eq!(
+                decoded.source_timestamp_resolution,
+                packet.source_timestamp_resolution
+            );
+            if packet.pcapng.is_some() {
+                assert_eq!(decoded.pcapng, packet.pcapng);
+            }
+            assert!(output.next_packet().expect("end of output").is_none());
         }
     }
 });

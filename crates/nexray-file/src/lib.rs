@@ -87,6 +87,7 @@ struct InterfaceInfo {
 
 #[derive(Debug)]
 struct PcapNgState {
+    remaining_section_bytes: Option<u64>,
     endian: Endian,
     interfaces: Vec<InterfaceInfo>,
     next_session_interface_id: u64,
@@ -289,10 +290,23 @@ fn read_pcapng_header(reader: &mut impl Read) -> Result<PcapNgState, CaptureFile
         .read_exact(&mut rest)
         .map_err(|error| truncated(error, "truncated section header"))?;
     verify_trailer(total_len, &rest, endian)?;
-    if u16_at(&rest[0..2], endian) != 1 {
+    // Historical 1.2 sections are wire-compatible with 1.0.
+    if u16_at(&rest[0..2], endian) != 1 || !matches!(u16_at(&rest[2..4], endian), 0 | 2) {
         return Err(CaptureFileError::Unsupported);
     }
+    let length = rest[4..12]
+        .try_into()
+        .map_err(|_| CaptureFileError::TruncatedHeader)?;
+    let length = match endian {
+        Endian::Little => i64::from_le_bytes(length),
+        Endian::Big => i64::from_be_bytes(length),
+    };
+    if length != -1 && (length < 0 || length % 4 != 0) {
+        return Err(CaptureFileError::Malformed("invalid pcapng section length"));
+    }
+    validate_options(&rest[12..rest.len() - 4], endian)?;
     Ok(PcapNgState {
+        remaining_section_bytes: u64::try_from(length).ok(),
         endian,
         interfaces: Vec::new(),
         next_session_interface_id: 0,
@@ -309,41 +323,29 @@ fn read_pcapng_packet(
         if cancellation.is_some_and(CancellationToken::is_cancelled) {
             return Err(CaptureFileError::Cancelled);
         }
-        let Some(header) = read_optional_exact::<8>(reader)? else {
+        let header = read_optional_exact::<8>(reader)?;
+        let new_section = header.is_some_and(|bytes| bytes[..4] == [0x0a, 0x0d, 0x0d, 0x0a]);
+        if (header.is_none() || new_section)
+            && state.remaining_section_bytes.is_some_and(|n| n != 0)
+        {
+            return Err(CaptureFileError::Malformed("truncated pcapng section"));
+        }
+        let Some(header) = header else {
             return Ok(None);
         };
-        if header[0..4] == [0x0a, 0x0d, 0x0d, 0x0a] {
-            let mut byte_order_magic = [0_u8; 4];
-            reader
-                .read_exact(&mut byte_order_magic)
-                .map_err(|error| truncated(error, "truncated section header"))?;
-            let endian = match byte_order_magic {
-                [0x4d, 0x3c, 0x2b, 0x1a] => Endian::Little,
-                [0x1a, 0x2b, 0x3c, 0x4d] => Endian::Big,
-                _ => {
-                    return Err(CaptureFileError::Malformed(
-                        "invalid pcapng byte-order magic",
-                    ));
-                }
-            };
-            let total_len = usize::try_from(u32_at(&header[4..8], endian))
-                .map_err(|_| CaptureFileError::Malformed("section length overflow"))?;
-            if !(28..=MAX_BLOCK_SIZE).contains(&total_len) || total_len % 4 != 0 {
-                return Err(CaptureFileError::Malformed("invalid section header length"));
-            }
-            let mut body = Vec::with_capacity(total_len - 8);
-            body.extend_from_slice(&byte_order_magic);
-            body.resize(total_len - 8, 0);
-            reader
-                .read_exact(&mut body[4..])
-                .map_err(|error| truncated(error, "truncated section header"))?;
-            verify_trailer(total_len, &body, endian)?;
-            if u16_at(&body[4..6], endian) != 1 {
-                return Err(CaptureFileError::Unsupported);
-            }
-            state.endian = endian;
-            state.interfaces.clear();
-            state.metadata_bytes = 0;
+        if new_section {
+            // Replay the length so all section headers use the same validation.
+            let mut next =
+                read_pcapng_header(&mut header[4..].chain(&mut *reader)).map_err(|error| {
+                    match error {
+                        CaptureFileError::TruncatedHeader => {
+                            CaptureFileError::Malformed("truncated section header")
+                        }
+                        other => other,
+                    }
+                })?;
+            next.next_session_interface_id = state.next_session_interface_id;
+            *state = next;
             continue;
         }
         let block_type = u32_at(&header[0..4], state.endian);
@@ -351,6 +353,14 @@ fn read_pcapng_packet(
             .map_err(|_| CaptureFileError::Malformed("block length overflow"))?;
         if !(12..=MAX_BLOCK_SIZE).contains(&total_len) || total_len % 4 != 0 {
             return Err(CaptureFileError::Malformed("invalid pcapng block length"));
+        }
+        if let Some(remaining) = &mut state.remaining_section_bytes {
+            *remaining =
+                remaining
+                    .checked_sub(total_len as u64)
+                    .ok_or(CaptureFileError::Malformed(
+                        "block exceeds declared section length",
+                    ))?;
         }
         let mut body = vec![0_u8; total_len - 8];
         reader
@@ -395,6 +405,8 @@ fn parse_interface_description(
     let snaplen = u32_at(&payload[4..8], state.endian);
     let mut timestamp_offset_seconds = 0;
     let mut denominator = 1_000_000_u64;
+    let mut seen_offset = false;
+    let mut seen_resolution = false;
     let mut cursor = 8;
     while cursor + 4 <= payload.len() {
         let code = u16_at(&payload[cursor..cursor + 2], state.endian);
@@ -416,6 +428,9 @@ fn parse_interface_description(
             break;
         }
         if code == 14 {
+            if std::mem::replace(&mut seen_offset, true) {
+                return Err(CaptureFileError::Malformed("duplicate timestamp offset"));
+            }
             let value: [u8; 8] = payload[cursor..cursor + length]
                 .try_into()
                 .map_err(|_| CaptureFileError::Malformed("invalid timestamp offset length"))?;
@@ -425,6 +440,11 @@ fn parse_interface_description(
             };
         }
         if code == 9 {
+            if std::mem::replace(&mut seen_resolution, true) {
+                return Err(CaptureFileError::Malformed(
+                    "duplicate timestamp resolution",
+                ));
+            }
             if length != 1 {
                 return Err(CaptureFileError::Malformed(
                     "invalid timestamp resolution length",
@@ -737,6 +757,7 @@ fn write_pcapng_packet(
             block[8..block.len() - 4].to_vec()
         };
         let mut validation = PcapNgState {
+            remaining_section_bytes: None,
             endian,
             interfaces: Vec::new(),
             next_session_interface_id: 0,
@@ -908,6 +929,17 @@ pub fn save_atomic_cancellable(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    match fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file destination",
+            )
+            .into());
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     fs::create_dir_all(parent)?;
     let mut temporary = NamedTempFile::new_in(parent)?;
     match format {
@@ -1249,6 +1281,47 @@ mod tests {
             ));
             assert_eq!(fs::read(path).expect("read"), b"original");
         }
+    }
+
+    #[test]
+    fn validates_versions_and_lengths_at_every_section_boundary() {
+        let mut data = pcapng_section(Endian::Little, &[6], &[(0, 1)]);
+        data[14..16].copy_from_slice(&2_u16.to_le_bytes());
+        for length in [-4_i64, -1, 0, 64, 68, 69, 72] {
+            data[16..24].copy_from_slice(&length.to_le_bytes());
+            for mut input in [Vec::new(), pcapng_section(Endian::Big, &[], &[])] {
+                input.extend_from_slice(&data);
+                let result = CaptureReader::new(input.as_slice())
+                    .and_then(|reader| reader.read_all(&CancellationToken::default()));
+                assert_eq!(result.is_ok(), matches!(length, -1 | 68), "length {length}");
+            }
+        }
+        let mut second = pcapng_section(Endian::Big, &[], &[]);
+        second[14..16].copy_from_slice(&1_u16.to_be_bytes());
+        let mut input = pcapng_section(Endian::Little, &[], &[]);
+        input.extend_from_slice(&second);
+        assert!(matches!(
+            CaptureReader::new(input.as_slice())
+                .expect("header")
+                .next_packet(),
+            Err(CaptureFileError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn duplicate_timestamp_metadata_is_ambiguous() {
+        let mut input = pcapng_section(Endian::Little, &[6], &[(0, 1)]);
+        input.splice(52..52, [9, 0, 1, 0, 9, 0, 0, 0]);
+        input[32..36].copy_from_slice(&40_u32.to_le_bytes());
+        input[64..68].copy_from_slice(&40_u32.to_le_bytes());
+        assert!(matches!(
+            CaptureReader::new(input.as_slice())
+                .expect("header")
+                .next_packet(),
+            Err(CaptureFileError::Malformed(
+                "duplicate timestamp resolution"
+            ))
+        ));
     }
 
     #[test]
