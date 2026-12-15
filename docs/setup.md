@@ -19,14 +19,17 @@ On Ubuntu 24.04, install the build dependencies:
 sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-x11-dev
 ```
 
-Run Nexray from an X11 or Wayland desktop session. Live capture requires
-raw-packet privileges. An administrator can grant access to the installed
-binary through file capabilities; avoid running the whole GUI as root.
+Run Nexray from an X11 or Wayland desktop session with a working graphics
+driver. On a minimal Ubuntu desktop check that `libvulkan1` and an appropriate
+Vulkan driver are installed.
+
+Live capture requires raw-packet privileges. An administrator can grant access
+to the installed binary through file capabilities. Avoid running the GUI as root.
 Replacing or rebuilding the binary can remove those capabilities.
 
 File dialogs use the desktop portal. If file capabilities prevent portal
 access, install `zenity` (`sudo apt install zenity` on Ubuntu). Nexray uses
-it as a fallback when the portal denies access.
+it as a fallback for the “Portal operation not allowed” error.
 
 Linux loopback is supported; raw-IP point-to-point interfaces are not.
 
@@ -36,9 +39,11 @@ Use an MSVC Rust toolchain, Visual Studio C++ build tools, and a Windows SDK.
 Build from a Visual Studio developer shell if the tools are not on PATH.
 
 Live capture requires a separately installed Npcap-compatible runtime. The
-Npcap SDK and import library are not required to build Nexray. If Npcap is
-configured for administrator-only access, ask your administrator about capture
-permissions. Loopback and raw-IP tunnel capture are not supported.
+backend looks for Packet.dll in system directories. Do not copy DLLs next
+to a capture file or the executable. Building Nexray requires neither the
+Npcap SDK nor its import library. If Npcap is configured for administrator-only
+access, ask your administrator about capture permissions. Loopback and raw-IP
+tunnel capture are not supported.
 
 The Store package declares the Visual C++ desktop runtime as a dependency.
 Standalone builds may require the Microsoft Visual C++ Redistributable

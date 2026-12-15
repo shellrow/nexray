@@ -34,7 +34,7 @@ The screenshots show synthetic traffic with documentation addresses and example 
 ## Build from source
 
 Build with Rust 1.95.0. `rust-toolchain.toml` selects the toolchain automatically
-when using rustup; `Cargo.lock` pins dependency versions.
+with rustup. `Cargo.lock` pins dependency versions.
 
 ### Prerequisites
 
@@ -81,7 +81,7 @@ The executable is `target/debug/nexray` (`nexray.exe` on Windows).
    packets again.
 4. Open **Conversations**, **Endpoints**, or **Statistics** to explore the session.
 
-Try these filters with the sample capture:
+These filters match 160, 282, and 22 packets respectively in the sample capture.
 
 ```text
 tcp.dst_port == 80
@@ -103,8 +103,9 @@ cargo run --locked -- --interface <name> --capture
 ```
 
 `--interface` selects an interface, `--capture` starts capture, and
-`--no-promiscuous` disables promiscuous mode. Live options cannot be combined
-with a capture-file argument. Capture only on networks you are authorized to inspect.
+`--no-promiscuous` starts with promiscuous mode off for this launch.
+Live options cannot be combined with a capture-file argument. Capture only
+traffic you are authorized to inspect.
 
 Use **Interfaces** to return to interface selection. This stops a running
 capture and keeps the current session in memory. **Return to Capture** reopens
@@ -114,18 +115,20 @@ before they are replaced.
 
 ### Save and recover sessions
 
-Save reuses the session destination; Save As chooses another path. Displayed
-and selected packets can be exported separately. Prefer pcapng to retain source
-interface descriptions, timestamp precision, and packet options. Pcap export
-cannot preserve that metadata.
+**Save** reuses a destination when its extension matches the capture format.
+Use **Save As** to keep the original intact. Nexray detects the format by
+content and can also open `.cap` files. Save as `.pcapng` to preserve interface
+descriptions, timestamp precision, and packet options. Saving as `.pcap` loses
+pcapng metadata.
 
-Live sessions have a bounded recovery file. After an interrupted session,
-Nexray offers recoverable packets at the next launch. Recovery failures appear
-in Diagnostics. A successful full-session save removes recovery only when it
-covers the stopped session. Recovery is not a substitute for saving.
+A full save includes packets retained at the time of the snapshot. Displayed and
+selected packets can be exported separately. Stop capture before saving to
+include packets still being processed. Evicted packets are absent from exports.
 
-Nexray does not perform reverse-DNS lookups or transmit captures; normal logs
-omit payloads.
+After an interruption, Nexray offers available recovery files at launch.
+Recovery stores the beginning of a live session and stops at its disk limit.
+Check **Diagnostics** for errors. Save recovered packets to a separate file
+before removing any originals. See [data handling](docs/security.md) for limits.
 
 ## Limitations
 
@@ -147,9 +150,6 @@ omit payloads.
   Transport checksums on fragmented packets and IPv6 extension-header chains
   are omitted. ARP address decoding supports Ethernet/IPv4; DNS question filters
   support the first uncompressed question.
-
-See [data handling and limits](docs/security.md) for parser, memory, and recovery
-limits.
 
 ## License
 
