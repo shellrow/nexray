@@ -1,11 +1,13 @@
 # Build outputs
 target/
 /dist/
+/crates/nexray-app/.Guic-release.*
 *.pdb
 
 # Local test outputs
 /fuzz/artifacts/
 /fuzz/coverage/
+/fuzz/corpus/
 **/mutants.out*/
 
 # Editor and OS files
