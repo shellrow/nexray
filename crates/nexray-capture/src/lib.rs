@@ -416,6 +416,9 @@ impl CaptureHandle {
     ///
     /// Returns [`CaptureError::NotRunning`] if capture has already stopped.
     pub fn stop(&mut self) -> Result<(), CaptureError> {
+        if self.worker.is_none() {
+            return Err(CaptureError::NotRunning);
+        }
         {
             let mut state = self.state.lock();
             if !matches!(
@@ -533,7 +536,6 @@ impl CaptureController {
         let worker_counters = Arc::clone(&counters);
         let state = Arc::new(Mutex::new(CaptureState::Starting));
         let worker_state = Arc::clone(&state);
-        let final_worker_state = Arc::clone(&state);
         let (stop_sender, stop_receiver) = oneshot::channel();
         let snapshot_length = config.snapshot_length as usize;
         let id = CaptureSessionId::new();
@@ -543,6 +545,7 @@ impl CaptureController {
                 if !mark_worker_started(&worker_state) {
                     return;
                 }
+                let _completion = WorkerCompletion(&worker_state);
                 receive_packets(
                     receiver,
                     stop_receiver,
@@ -550,7 +553,6 @@ impl CaptureController {
                     worker_counters,
                     snapshot_length,
                 );
-                mark_worker_finished(&final_worker_state);
             })
             .map_err(CaptureError::WorkerStart)?;
         info!(session = %id.0, interface = %config.interface_id, "capture starting");
@@ -641,7 +643,10 @@ fn receive_packets(
                 item = receiver.next().fuse() => match item {
                     Some(Ok(mut bytes)) => {
                         let original_len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-                        bytes.truncate(snapshot_length);
+                        if bytes.len() > snapshot_length {
+                            bytes.truncate(snapshot_length);
+                            bytes.shrink_to_fit();
+                        }
                         enqueue_packet(Bytes::from(bytes), original_len, &mut sequence, &sender, &counters);
                     }
                     Some(Err(error)) => {
@@ -662,6 +667,16 @@ fn mark_worker_started(state: &Mutex<CaptureState>) -> bool {
     }
     *state = CaptureState::Running;
     true
+}
+
+// A panic must also leave Running. The handle still joins the worker and
+// reports WorkerPanicked to its owner.
+struct WorkerCompletion<'a>(&'a Mutex<CaptureState>);
+
+impl Drop for WorkerCompletion<'_> {
+    fn drop(&mut self) {
+        mark_worker_finished(self.0);
+    }
 }
 
 fn mark_worker_finished(state: &Mutex<CaptureState>) {
@@ -891,6 +906,32 @@ mod tests {
             assert_eq!(handle.state(), CaptureState::Stopped);
             assert!(matches!(handle.stop(), Err(CaptureError::NotRunning)));
         }
+    }
+
+    #[test]
+    fn panicking_worker_does_not_leave_a_running_capture() {
+        let state = Arc::new(Mutex::new(CaptureState::Running));
+        let worker = Arc::clone(&state);
+        let result = thread::spawn(move || {
+            let _completion = WorkerCompletion(&worker);
+            panic!("synthetic worker failure");
+        });
+        let (_, receiver) = crossbeam_channel::bounded(1);
+        let mut handle = CaptureHandle {
+            id: CaptureSessionId::new(),
+            receiver: CaptureReceiver {
+                receiver,
+                queued_bytes: Arc::default(),
+            },
+            state,
+            counters: Arc::default(),
+            stop: None,
+            worker: Some(result),
+        };
+        assert!(matches!(handle.stop(), Err(CaptureError::WorkerPanicked)));
+        assert_eq!(handle.state(), CaptureState::Failed);
+        assert!(matches!(handle.stop(), Err(CaptureError::NotRunning)));
+        assert_eq!(handle.state(), CaptureState::Failed);
     }
 
     #[test]
