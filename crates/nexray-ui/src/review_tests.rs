@@ -1156,3 +1156,241 @@ fn documented_filters_match_the_sample_capture() {
         );
     }
 }
+
+#[gpui::test]
+fn summary_search_reveals_the_packet_from_another_tab(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, cx| {
+        root.session = Some(
+            SessionModel::open(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/example.pcap"),
+                RetentionPolicy::default(),
+            )
+            .expect("sample"),
+        );
+        root.set_analysis_tab(AnalysisTab::Statistics);
+        root.packet_search_input
+            .update(cx, |input, cx| input.set_value("example", cx));
+        root.find_packet_summary(SearchDirection::Next, cx);
+        let session = root.session.as_ref().expect("session");
+        assert!(session.view.selected_packet.is_some());
+        assert_eq!(session.view.active_analysis_tab, AnalysisTab::Packets);
+    });
+}
+
+#[gpui::test]
+fn inspector_tracks_keyboard_pages_and_byte_selection(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, cx| {
+        root.session = Some(
+            SessionModel::open(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/example.pcap"),
+                RetentionPolicy::default(),
+            )
+            .expect("sample"),
+        );
+        root.reset_session_controls(cx);
+        assert_eq!(
+            root.session
+                .as_ref()
+                .expect("file session")
+                .view
+                .selected_packet,
+            Some(PacketId(1))
+        );
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.0), px(600.0)));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        root.read(cx).control_focus["packets"]
+            .clone()
+            .focus(window, cx);
+    });
+    let table = cx.debug_bounds("packet-table").expect("table");
+    let footer = cx.debug_bounds("operation-status").expect("status");
+    let tree = cx.debug_bounds("packet-details").expect("details");
+    assert!(table.bottom() <= tree.top() && tree.bottom() <= footer.top());
+    assert!(footer.bottom() <= px(600.0));
+    cx.simulate_keystrokes("pagedown");
+    root.read_with(cx, |root, _| {
+        let view = &root.session.as_ref().expect("file session").view;
+        assert!(view.selected_packet.expect("selected packet").0 > 2);
+    });
+    cx.simulate_keystrokes("home down down");
+    root.update(cx, |root, cx| {
+        assert_eq!(root.inspector.columns, 8);
+        root.inspect_byte(0);
+        let session = root.session.as_ref().expect("file session");
+        assert_eq!(session.view.selected_packet, Some(PacketId(3)));
+        assert_eq!(
+            session.view.highlighted_bytes,
+            Some(ByteRange {
+                offset: 0,
+                length: 6
+            })
+        );
+        assert!(session.expanded_detail_types.contains("Ethernet II"));
+        root.inspect_byte(6);
+        assert_eq!(
+            root.session
+                .as_ref()
+                .expect("file session")
+                .view
+                .highlighted_bytes,
+            Some(ByteRange {
+                offset: 6,
+                length: 6
+            })
+        );
+        root.inspect_byte(usize::MAX);
+        assert_eq!(
+            root.session
+                .as_ref()
+                .expect("file session")
+                .view
+                .highlighted_bytes,
+            Some(ByteRange {
+                offset: 6,
+                length: 6
+            })
+        );
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(1280.0), px(820.0)));
+    cx.simulate_keystrokes("shift-down");
+    root.read_with(cx, |root, _| {
+        let session = root.session.as_ref().expect("file session");
+        assert_eq!(root.inspector.columns, 16);
+        assert_eq!(session.view.selected_packets.len(), 2);
+        assert!(session.view.highlighted_bytes.is_none());
+        assert!(session.view.expanded_detail_nodes.is_empty());
+        assert!(session.expanded_detail_types.contains("Ethernet II"));
+    });
+}
+
+#[gpui::test]
+fn capture_limits_and_session_controls_fit_the_minimum_window(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, _| {
+        root.settings_file.settings.retention = RetentionPolicy::MaxPackets(10_000_000);
+        root.selected_interface = Some("missing".into());
+        root.interfaces.clear();
+        assert!(root.selected_adapter().is_none());
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.0), px(600.0)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let snapshot = cx
+        .debug_bounds("guic-input-number-Application snapshot length")
+        .expect("snapshot");
+    let retention = cx
+        .debug_bounds("guic-input-number-Capture retention limit")
+        .expect("limit");
+    assert!(snapshot.size.width >= px(160.0));
+    assert!(retention.size.width >= px(210.0));
+    assert!(retention.right() <= px(900.0));
+    root.update(cx, |root, cx| {
+        let mut live = live_session();
+        live.view.follow_mode = FollowMode::PausedForInspection;
+        root.live_session = Some(live);
+        cx.notify();
+    });
+    let before = cx.debug_bounds("packet-table").expect("table");
+    root.update(cx, |root, cx| {
+        root.settings_file
+            .settings
+            .recent_filters
+            .push("udp".into());
+        root.filter_error = Some("expected a value".into());
+        cx.notify();
+    });
+    let after = cx.debug_bounds("packet-table").expect("table");
+    assert_eq!(before, after);
+    for selector in [
+        "guic-button-analysis-tab-Statistics",
+        "guic-select-trigger-time-display-mode",
+        "guic-button-Jump to latest",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.right() <= px(900.0) && bounds.bottom() <= after.top(),
+            "{selector} {bounds:?}"
+        );
+    }
+}
+
+#[test]
+fn narrow_layout_respects_explicit_column_sizes_and_byte_limits() {
+    let default = PacketColumnSettings::default();
+    let compact = fitted_columns(default, TimeDisplayMode::Relative, 884.0);
+    assert!(
+        compact
+            .order
+            .iter()
+            .map(|c| compact.width(*c).unwrap_or(180))
+            .sum::<u16>()
+            <= 882
+    );
+    let custom = PacketColumnSettings {
+        source: 255,
+        ..default
+    };
+    assert_eq!(
+        fitted_columns(custom, TimeDisplayMode::Relative, 884.0),
+        custom
+    );
+    assert!(fitted_columns(default, TimeDisplayMode::Utc, 884.0).time >= 310);
+    for (width, max, expected) in [
+        (884., 32, 8),
+        (1264., 32, 16),
+        (2300., 32, 32),
+        (2300., 8, 8),
+    ] {
+        assert_eq!(fitted_bytes_per_row(width, max), expected);
+    }
+}
+
+#[gpui::test]
+fn keyboard_shortcuts_survive_removing_the_focused_inspector(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-2", ShowConversations, None),
+            gpui::KeyBinding::new("ctrl-3", ShowEndpoints, None),
+            gpui::KeyBinding::new("ctrl-1", ShowPackets, None),
+        ]);
+        root.session = Some(
+            SessionModel::open(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/example.pcap"),
+                RetentionPolicy::default(),
+            )
+            .expect("sample"),
+        );
+        root.reset_session_controls(cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    cx.update(|window, cx| {
+        root.read(cx).control_focus["details"]
+            .clone()
+            .focus(window, cx)
+    });
+    for (key, expected) in [
+        ("ctrl-2", AnalysisTab::Conversations),
+        ("ctrl-3", AnalysisTab::Endpoints),
+        ("ctrl-1", AnalysisTab::Packets),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.session
+                    .as_ref()
+                    .expect("session")
+                    .view
+                    .active_analysis_tab,
+                expected
+            )
+        });
+    }
+}
