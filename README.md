@@ -74,12 +74,16 @@ The executable is `target/debug/nexray` (`nexray.exe` on Windows).
 
 ### Inspect and filter packets
 
-1. Open a capture file and select a packet in **Packets**.
-2. Expand a protocol in **Packet Details** and select a field to highlight its
-   bytes in **Packet Bytes**.
-3. Enter a display filter and choose **Apply Filter**. Use **Clear** to show all
-   packets again.
-4. Open **Conversations**, **Endpoints**, or **Statistics** to explore the session.
+1. Open a capture file. Nexray selects the first packet. Use the arrow keys,
+   Page Up, or Page Down to move through the list. Hold Shift to extend a selection.
+2. Expand a protocol in **Packet details** and choose a field to highlight its
+   bytes. Click a hex or ASCII byte to reveal the corresponding field.
+3. Enter a display filter and press Enter or choose **Apply**. **History**
+   reapplies a recent filter. Esc restores the applied expression. The × next
+   to **Apply** clears the filter.
+4. Search packet summaries with Cmd+F on macOS or Ctrl+F on Linux and Windows.
+   Enter finds the next match and Shift+Enter finds the previous one.
+5. Open **Conversations**, **Endpoints**, or **Statistics** to explore the session.
 
 These filters match 160, 282, and 22 packets respectively in the sample capture.
 
