@@ -1,7 +1,22 @@
 //! Regression coverage for UI and session state.
 
+use super::analysis_views::{analysis_page_bounds, analysis_pager};
+use super::file_actions::capture_destination_format;
+use super::inspector::{clipboard_ascii, clipboard_hex};
+use super::packet_list::{
+    SearchDirection, packet_rows_from_records, packet_rows_with_time, set_import_time_mode,
+};
+#[cfg(unix)]
+use super::recovery::remove_recovery_after_save;
+use super::settings::load_settings_with_recovery;
+use super::workspace::{fitted_bytes_per_row, fitted_columns};
 use super::*;
-use gpui::TestAppContext;
+use gpui::{Focusable as _, IntoElement, Render, TestAppContext};
+use nexray_capture::CaptureError;
+use nexray_core::{CaptureCounters, CaptureFileFormat, RetentionPolicy};
+use nexray_file::CaptureFileError;
+use nexray_filter::compile;
+use std::fs;
 
 struct MemorySettings;
 
@@ -1138,6 +1153,11 @@ fn documented_filters_match_the_sample_capture() {
     .expect("bundled sample");
     let snapshot = session.store.snapshot();
     assert_eq!(snapshot.records.len(), 636);
+    assert_eq!(session.flows.len(), 70);
+    let stats = session.statistics.snapshot();
+    assert_eq!(stats.total_packets, 636);
+    assert_eq!(stats.total_bytes, 69_986);
+
     // Independently checked against TShark using its equivalent field names.
     for (source, expected) in [
         ("tcp.dst_port == 80", 160),

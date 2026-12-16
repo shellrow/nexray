@@ -1,5 +1,5 @@
 [package]
-name = "nexray-stats"
+name = "nexray-analysis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ repository.workspace = true
 
 [dependencies]
 nexray-core = { version = "0.1", path = "../nexray-core" }
+parking_lot.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

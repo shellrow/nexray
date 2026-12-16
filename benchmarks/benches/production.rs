@@ -4,12 +4,12 @@ use std::mem::size_of;
 
 use bytes::Bytes;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use nexray_analysis::flow::FlowAggregator;
+use nexray_analysis::store::PacketStore;
 use nexray_core::{CaptureTimestamp, PacketId, PacketRecord, RetentionPolicy};
 use nexray_file::{CaptureReader, write_pcap, write_pcapng};
 use nexray_filter::compile;
-use nexray_flow::FlowAggregator;
 use nexray_packet::{decode_details, decode_packet, decode_summary};
-use nexray_store::PacketStore;
 use nexray_ui::extract_packet_table_cells;
 
 const TCP_FRAME: &[u8] = &[
