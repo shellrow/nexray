@@ -17,9 +17,11 @@ use theme::night_theme;
 mod review_tests;
 
 mod analysis_layout;
+mod workspace;
 use analysis_layout::{
     CompactTable, TABLE_HEADER_HEIGHT, TABLE_ROW_HEIGHT, horizontal_table, statistics_chart,
 };
+use workspace::*;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -753,10 +755,9 @@ impl CaptureSessionViewState {
     pub fn select_with_intent(&mut self, id: PacketId, extend: bool, toggle: bool) {
         if extend && let Some(anchor) = self.selection_anchor {
             let ids = self.visible_packet_ids.read();
-            if let (Some(anchor_index), Some(target_index)) = (
-                ids.iter().position(|candidate| *candidate == anchor),
-                ids.iter().position(|candidate| *candidate == id),
-            ) {
+            if let (Some(anchor_index), Some(target_index)) =
+                (packet_index(&ids, anchor), packet_index(&ids, id))
+            {
                 let (start, end) = if anchor_index <= target_index {
                     (anchor_index, target_index)
                 } else {
@@ -859,6 +860,7 @@ impl SessionAnalysis {
     }
 
     fn refresh_detail_cache(&mut self, store: &PacketStore) {
+        self.view.expanded_detail_nodes.clear();
         self.detail_cache = self
             .view
             .selected_packet
@@ -1667,6 +1669,7 @@ pub struct NexrayRoot {
     capture_promiscuous: bool,
     capture_capabilities: CaptureCapabilities,
     packet_scroll: UniformListScrollHandle,
+    inspector: InspectorScroll,
     status_message: String,
     save_operation: Option<SaveOperation>,
     load_operation: Option<LoadOperation>,
@@ -1715,7 +1718,7 @@ impl NexrayRoot {
         });
         let packet_search_input = cx.new(|cx| {
             TextInput::search("packet-summary-search", cx)
-                .placeholder("Search packet summaries")
+                .placeholder("Find in summaries")
                 .accessible_label("Search packet summaries")
                 .size(ComponentSize::Small)
         });
@@ -1727,7 +1730,8 @@ impl NexrayRoot {
             services,
             selected_interface: options.interface.or_else(|| {
                 interfaces
-                    .first()
+                    .iter()
+                    .find(|interface| interface.capture_unavailable_reason.is_none())
                     .map(|interface| interface.name.to_string())
             }),
             interfaces,
@@ -1741,6 +1745,7 @@ impl NexrayRoot {
                 && capture_capabilities.promiscuous_mode,
             capture_capabilities,
             packet_scroll: UniformListScrollHandle::new(),
+            inspector: InspectorScroll::default(),
             status_message: "Ready".to_owned(),
             save_operation: None,
             load_operation: None,
@@ -1772,6 +1777,7 @@ impl NexrayRoot {
                 "recent-display-filters",
                 "inspector",
                 "columns",
+                "packets",
                 "details",
                 "interfaces",
             ]
@@ -1997,7 +2003,7 @@ impl NexrayRoot {
         }
         self.interface_selection_open = true;
         self.utility_view = None;
-        self.interfaces = self.services.interfaces.discover();
+        self.refresh_interfaces();
         self.status_message =
             "Select a capture interface · current session retained in memory".to_owned();
         cx.notify();
@@ -2013,7 +2019,10 @@ impl NexrayRoot {
         Button::new("Interfaces")
             .size(ComponentSize::Small)
             .secondary()
-            .on_click(cx.listener(|this, _, _, cx| this.show_interfaces(cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.workspace_focus.focus(window, cx);
+                this.show_interfaces(cx);
+            }))
     }
 
     fn start_capture(&mut self) {
@@ -2057,6 +2066,7 @@ impl NexrayRoot {
     }
 
     fn request_toggle_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_focus.focus(window, cx);
         if self.load_operation.is_some() {
             self.report_error(
                 "Wait for the capture file to open or cancel loading first".to_owned(),
@@ -2232,6 +2242,7 @@ impl NexrayRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.workspace_focus.focus(window, cx);
         if self
             .live_session
             .as_ref()
@@ -2870,6 +2881,7 @@ impl NexrayRoot {
                 };
                 let source = result.source.clone();
                 if this.install_filter_result(result) {
+                    this.reveal_filtered_selection();
                     if source.is_empty() {
                         this.status_message = "Display filter cleared".to_owned();
                         this.persist_settings();
@@ -2956,6 +2968,14 @@ impl NexrayRoot {
         self.time_display_expanded = false;
         self.recent_filter_expanded = false;
         self.packet_scroll = UniformListScrollHandle::new();
+        self.inspector = InspectorScroll::default();
+        if let Some(session) = &mut self.session {
+            let first = session.view.visible_packet_ids.read().front().copied();
+            if let Some(id) = first {
+                session.view.select(id);
+                session.analysis.refresh_detail_cache(&session.store);
+            }
+        }
     }
 
     fn apply_filter_text(&mut self, source: String, cx: &mut Context<Self>) {
@@ -3007,7 +3027,7 @@ impl NexrayRoot {
                     cx.stop_propagation();
                 }
             })
-            .min_w(px(440.0))
+            .min_w_0()
             .flex_1()
             .flex()
             .flex_col()
@@ -3024,7 +3044,8 @@ impl NexrayRoot {
                             .child(self.display_filter_input.clone()),
                     )
                     .child(
-                        Button::new("Apply Filter")
+                        Button::new("Apply")
+                            .accessible_label("Apply display filter")
                             .size(ComponentSize::Small)
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3032,38 +3053,29 @@ impl NexrayRoot {
                                 cx.notify();
                             })),
                     )
-                    .when(self.filter_operation.is_some(), |bar| {
-                        bar.child(
-                            Button::new("Cancel Scan")
-                                .size(ComponentSize::Small)
-                                .danger()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_filter();
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .child(
-                        Button::new("Clear")
+                        Button::new("×")
+                            .id("clear-display-filter")
+                            .accessible_label("Clear display filter")
                             .size(ComponentSize::Small)
-                            .secondary()
+                            .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.clear_display_filter(cx);
                                 cx.notify();
-                            })),
-                    ),
-            )
-            .when(
-                !self.settings_file.settings.recent_filters.is_empty(),
-                |bar| {
-                    let filters = Arc::new(self.settings_file.settings.recent_filters.clone());
-                    bar.child(
+                            }))
+                            .tooltip("Clear display filter"),
+                    )
+                    .child({
+                        let filters = Arc::new(self.settings_file.settings.recent_filters.clone());
                         div()
                             .text_size(px(Theme::global(cx).typography.text_sm))
                             .child(
                                 Select::new("recent-display-filters")
                                     .focusable(self.control_focus["recent-display-filters"].clone())
-                                    .placeholder("Recent filters")
+                                    .placeholder("History")
+                                    .width(px(94.0))
+                                    .menu_width(SelectMenuWidth::Fixed(px(340.0)))
+                                    .disabled(filters.is_empty())
                                     .accessible_label("Recent display filters")
                                     .size(ComponentSize::Small)
                                     .expanded(self.recent_filter_expanded)
@@ -3098,16 +3110,9 @@ impl NexrayRoot {
                                             });
                                         }
                                     }),
-                            ),
-                    )
-                },
+                            )
+                    }),
             )
-            .children(self.filter_error.iter().map(|error| {
-                div()
-                    .id("filter-error")
-                    .accessibility(AccessibilityProps::new(Role::Alert).label(error.clone()))
-                    .child(Label::new(error.clone()).muted(false))
-            }))
     }
 
     fn find_packet_summary(&mut self, direction: SearchDirection, cx: &mut Context<Self>) {
@@ -3142,12 +3147,10 @@ impl NexrayRoot {
             return;
         };
 
+        self.set_analysis_tab(AnalysisTab::Packets);
         self.select_packet_with_intent(result.packet_id, false, false);
-        if let Some(session) = &mut self.live_session {
-            session.view.follow_mode = FollowMode::PausedForInspection;
-        }
         self.packet_scroll
-            .scroll_to_item(result.row_index, ScrollStrategy::Center);
+            .scroll_to_item_with_offset(result.row_index, ScrollStrategy::Top, 2);
         self.status_message = format!(
             "Summary match {} of {} for “{query}”",
             result.match_ordinal, result.match_count
@@ -3196,10 +3199,11 @@ impl NexrayRoot {
                     cx.stop_propagation();
                 }
             })
-            .min_w(px(430.0))
-            .flex_1()
+            .w(px(300.0))
+            .flex_shrink_0()
             .flex()
-            .gap_2()
+            .items_center()
+            .gap_1()
             .child(
                 div()
                     .min_w_0()
@@ -3207,31 +3211,40 @@ impl NexrayRoot {
                     .child(self.packet_search_input.clone()),
             )
             .child(
-                Button::new("Previous")
+                Button::new("↑")
+                    .id("search-↑")
+                    .accessible_label("Previous match")
                     .size(ComponentSize::Small)
-                    .secondary()
+                    .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.find_packet_summary(SearchDirection::Previous, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .tooltip("Previous match (Shift+Enter)"),
             )
             .child(
-                Button::new("Next")
+                Button::new("↓")
+                    .id("search-↓")
+                    .accessible_label("Next match")
                     .size(ComponentSize::Small)
-                    .secondary()
+                    .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.find_packet_summary(SearchDirection::Next, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .tooltip("Next match (Enter)"),
             )
             .child(
-                Button::new("Clear Search")
+                Button::new("×")
+                    .id("search-×")
+                    .accessible_label("Clear search")
                     .size(ComponentSize::Small)
-                    .secondary()
+                    .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.clear_packet_search(cx);
                         cx.notify();
-                    })),
+                    }))
+                    .tooltip("Clear search (Esc)"),
             )
     }
 
@@ -3239,8 +3252,7 @@ impl NexrayRoot {
         div()
             .w_full()
             .flex()
-            .flex_wrap()
-            .items_start()
+            .items_center()
             .gap_2()
             .child(self.display_filter_bar(cx))
             .child(self.packet_search_bar(cx))
@@ -3251,7 +3263,7 @@ impl NexrayRoot {
                         Select::new("time-display-mode")
                             .disabled(self.load_operation.is_some())
                             .focusable(self.control_focus["time-display-mode"].clone())
-                            .width(px(160.0))
+                            .width(px(106.0))
                             .menu_width(SelectMenuWidth::MatchTrigger)
                             .accessible_label("Packet time display")
                             .size(ComponentSize::Small)
@@ -3311,18 +3323,11 @@ impl NexrayRoot {
                 RetentionPolicy::MaxBytes(bytes) => (1, bytes / (1024 * 1024), "MiB", 64, 8192),
                 RetentionPolicy::MaxPackets(packets) => (2, packets, "packets", 1_000, 10_000_000),
             };
-        let capabilities = format!(
-            "Backend: live {} · layer 2 {} · promiscuous {} · capture filter {}",
-            supported(self.capture_capabilities.live_capture),
-            supported(self.capture_capabilities.layer2),
-            supported(self.capture_capabilities.promiscuous_mode),
-            supported(self.capture_capabilities.capture_filter),
-        );
         div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 Checkbox::new("promiscuous-mode")
                     .focusable(self.control_focus["promiscuous"].clone())
@@ -3341,23 +3346,25 @@ impl NexrayRoot {
             )
             .child(Label::new("Snapshot"))
             .child(
-                InputNumber::new("Application snapshot length")
-                    .focusable(self.control_focus["snapshot"].clone())
-                    .size(ComponentSize::Small)
-                    .range(64.0, 1024.0)
-                    .value(f64::from(
-                        self.settings_file.settings.snapshot_length / 1024,
-                    ))
-                    .step(64.0)
-                    .suffix("KiB")
-                    .on_change(move |value, _, cx| {
-                        let kib = (*value as u32).clamp(64, 1024);
-                        let _ = snapshot_root.update(cx, |this, cx| {
-                            this.settings_file.settings.snapshot_length = kib * 1024;
-                            this.persist_settings();
-                            cx.notify();
-                        });
-                    }),
+                div().w(px(166.0)).flex_shrink_0().child(
+                    InputNumber::new("Application snapshot length")
+                        .focusable(self.control_focus["snapshot"].clone())
+                        .size(ComponentSize::Small)
+                        .range(64.0, 1024.0)
+                        .value(f64::from(
+                            self.settings_file.settings.snapshot_length / 1024,
+                        ))
+                        .step(64.0)
+                        .suffix("KiB")
+                        .on_change(move |value, _, cx| {
+                            let kib = (*value as u32).clamp(64, 1024);
+                            let _ = snapshot_root.update(cx, |this, cx| {
+                                this.settings_file.settings.snapshot_length = kib * 1024;
+                                this.persist_settings();
+                                cx.notify();
+                            });
+                        }),
+                ),
             )
             .child(Label::new("Retention"))
             .child(
@@ -3398,28 +3405,33 @@ impl NexrayRoot {
             )
             .when(retention_mode != 0, |options| {
                 options.child(
-                    InputNumber::new("Capture retention limit")
-                        .focusable(self.control_focus["retention"].clone())
-                        .size(ComponentSize::Small)
-                        .range(retention_min as f64, retention_max as f64)
-                        .value(retention_value as f64)
-                        .step(if retention_mode == 1 { 64.0 } else { 1_000.0 })
-                        .suffix(retention_suffix)
-                        .on_change(move |value, _, cx| {
-                            let value = (*value as u64).clamp(retention_min, retention_max);
-                            let _ = retention_root.update(cx, |this, cx| {
-                                this.settings_file.settings.retention = match retention_mode {
-                                    1 => RetentionPolicy::MaxBytes(value * 1024 * 1024),
-                                    2 => RetentionPolicy::MaxPackets(value),
-                                    _ => RetentionPolicy::Unlimited,
-                                };
-                                this.persist_settings();
-                                cx.notify();
-                            });
-                        }),
+                    div()
+                        .w(px(if retention_mode == 2 { 218.0 } else { 166.0 }))
+                        .flex_shrink_0()
+                        .child(
+                            InputNumber::new("Capture retention limit")
+                                .focusable(self.control_focus["retention"].clone())
+                                .size(ComponentSize::Small)
+                                .range(retention_min as f64, retention_max as f64)
+                                .value(retention_value as f64)
+                                .step(if retention_mode == 1 { 64.0 } else { 1_000.0 })
+                                .suffix(retention_suffix)
+                                .on_change(move |value, _, cx| {
+                                    let value = (*value as u64).clamp(retention_min, retention_max);
+                                    let _ = retention_root.update(cx, |this, cx| {
+                                        this.settings_file.settings.retention = match retention_mode
+                                        {
+                                            1 => RetentionPolicy::MaxBytes(value * 1024 * 1024),
+                                            2 => RetentionPolicy::MaxPackets(value),
+                                            _ => RetentionPolicy::Unlimited,
+                                        };
+                                        this.persist_settings();
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
                 )
             })
-            .child(Label::new(capabilities))
     }
 
     fn utility_panel(&self, view: UtilityView, cx: &mut Context<Self>) -> gpui::Div {
@@ -3620,7 +3632,8 @@ impl NexrayRoot {
                         Button::new("Close")
                             .size(ComponentSize::Small)
                             .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.workspace_focus.focus(window, cx);
                                 this.utility_view = None;
                                 cx.notify();
                             })),
@@ -3628,6 +3641,19 @@ impl NexrayRoot {
             )
             .child(content)
     }
+    fn refresh_interfaces(&mut self) {
+        self.interfaces = self.services.interfaces.discover();
+        if self.selected_adapter().is_none() {
+            self.selected_interface = None;
+        }
+    }
+
+    fn selected_adapter(&self) -> Option<&NexrayInterface> {
+        self.interfaces
+            .iter()
+            .find(|interface| Some(interface.name.as_ref()) == self.selected_interface.as_deref())
+    }
+
     fn interface_rows(&self) -> Vec<DataRow> {
         self.interfaces
             .iter()
@@ -3682,6 +3708,7 @@ impl NexrayRoot {
             .collect()
     }
     fn select_packet_with_intent(&mut self, id: PacketId, extend: bool, toggle: bool) {
+        self.inspector.reset();
         if let Some(session) = &mut self.live_session {
             session.view.select_with_intent(id, extend, toggle);
             session.view.follow_mode = FollowMode::PausedForInspection;
@@ -3694,7 +3721,7 @@ impl NexrayRoot {
         }
     }
 
-    fn navigate_packet(&mut self, key: &str, extend: bool) -> bool {
+    fn navigate_packet(&mut self, key: &str, extend: bool, page: usize) -> bool {
         let view = if let Some(session) = &mut self.live_session {
             &mut session.view
         } else if let Some(session) = &mut self.session {
@@ -3708,8 +3735,10 @@ impl NexrayRoot {
         }
         let current = view
             .selected_packet
-            .and_then(|selected| ids.iter().position(|id| *id == selected));
+            .and_then(|selected| packet_index(&ids, selected));
         let target = match key {
+            "pageup" => current.map_or(ids.len() - 1, |i| i.saturating_sub(page)),
+            "pagedown" => current.map_or(0, |i| (i + page).min(ids.len() - 1)),
             "home" => 0,
             "end" => ids.len() - 1,
             "up" => current.unwrap_or(ids.len()).saturating_sub(1),
@@ -3720,6 +3749,7 @@ impl NexrayRoot {
         drop(ids);
         view.select_with_intent(id, extend, false);
         view.follow_mode = FollowMode::PausedForInspection;
+        self.inspector.reset();
         self.refresh_selected_detail_cache();
         self.packet_scroll
             .scroll_to_item(target, ScrollStrategy::Nearest);
@@ -3740,17 +3770,19 @@ impl NexrayRoot {
         } else {
             return;
         };
-        if !analysis.view.expanded_detail_nodes.remove(&id) {
-            analysis.view.expanded_detail_nodes.insert(id);
-        }
-        if let Some(label) = analysis
+        let Some(label) = analysis
             .detail_cache
             .as_ref()
             .and_then(|(_, nodes)| detail_label(nodes, id))
             .map(str::to_owned)
-            && !analysis.expanded_detail_types.remove(&label)
-        {
+        else {
+            return;
+        };
+        if analysis.expanded_detail_types.remove(&label) {
+            analysis.view.expanded_detail_nodes.remove(&id);
+        } else {
             analysis.expanded_detail_types.insert(label);
+            analysis.view.expanded_detail_nodes.insert(id);
         }
     }
 
@@ -3777,7 +3809,19 @@ impl NexrayRoot {
             .as_ref()
             .and_then(|(_, nodes)| detail_range(nodes, id));
         analysis.view.selected_detail_node = Some(id);
+        self.inspector.reveal(range.as_ref());
         analysis.view.highlighted_bytes = range;
+    }
+
+    fn show_analysis(&mut self, tab: AnalysisTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.utility_view = None;
+        self.set_analysis_tab(tab);
+        if tab == AnalysisTab::Packets && self.active_session_id().is_some() {
+            self.control_focus["packets"].focus(window, cx);
+        } else {
+            self.workspace_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     fn set_analysis_tab(&mut self, tab: AnalysisTab) {
@@ -3799,6 +3843,12 @@ impl NexrayRoot {
             session.view.statistics_scope = scope;
         }
     }
+}
+
+fn packet_index(ids: &VecDeque<PacketId>, id: PacketId) -> Option<usize> {
+    ids.binary_search(&id)
+        .ok()
+        .or_else(|| ids.iter().position(|candidate| *candidate == id))
 }
 
 fn detail_range(nodes: &[PacketDetailNode], id: u64) -> Option<ByteRange> {
@@ -3942,6 +3992,8 @@ fn find_summary_match(
 enum PacketRowSemantic {
     #[default]
     Normal,
+    Tcp,
+    Udp,
     Malformed,
     Reset,
     Discovery,
@@ -3997,17 +4049,23 @@ fn packet_row_semantic(packet: &PacketRecord) -> PacketRowSemantic {
     ) {
         PacketRowSemantic::Control
     } else {
-        PacketRowSemantic::Normal
+        match packet.summary.protocol {
+            nexray_core::ProtocolId::Tcp => PacketRowSemantic::Tcp,
+            nexray_core::ProtocolId::Udp => PacketRowSemantic::Udp,
+            _ => PacketRowSemantic::Normal,
+        }
     }
 }
 
 fn packet_row_background(semantic: PacketRowSemantic, theme: &Theme) -> gpui::Hsla {
     match semantic {
         PacketRowSemantic::Normal => theme.background(),
+        PacketRowSemantic::Tcp => gpui::Hsla::from(gpui::rgb(0x8873ec)).opacity(0.115),
+        PacketRowSemantic::Udp => gpui::Hsla::from(gpui::rgb(0x289cbd)).opacity(0.115),
         PacketRowSemantic::Malformed => theme.danger().opacity(0.18),
         PacketRowSemantic::Reset => theme.warning().opacity(0.18),
-        PacketRowSemantic::Discovery => theme.info().opacity(0.12),
-        PacketRowSemantic::Control => theme.success().opacity(0.10),
+        PacketRowSemantic::Discovery => theme.success().opacity(0.15),
+        PacketRowSemantic::Control => gpui::Hsla::from(gpui::rgb(0xd96cbe)).opacity(0.16),
     }
 }
 
@@ -4154,13 +4212,10 @@ fn analysis_tabs(active: AnalysisTab, root: WeakEntity<NexrayRoot>) -> gpui::Div
             Button::new(label)
                 .id(format!("analysis-tab-{label}"))
                 .size(ComponentSize::Small)
-                .secondary()
+                .ghost()
                 .when(active == tab, Button::primary)
-                .on_click(move |_, _, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        this.set_analysis_tab(tab);
-                        cx.notify();
-                    });
+                .on_click(move |_, window, cx| {
+                    let _ = entity.update(cx, |this, cx| this.show_analysis(tab, window, cx));
                 })
         }))
 }
@@ -4197,6 +4252,17 @@ fn analysis_pager(total: usize, page: usize, root: WeakEntity<NexrayRoot>) -> gp
         )))
 }
 
+fn transport_label(protocol: nexray_flow::TransportProtocol) -> String {
+    use nexray_flow::TransportProtocol;
+    match protocol {
+        TransportProtocol::Tcp => "TCP".into(),
+        TransportProtocol::Udp => "UDP".into(),
+        TransportProtocol::Icmp => "ICMP".into(),
+        TransportProtocol::Icmpv6 => "ICMPv6".into(),
+        TransportProtocol::Other(number) => format!("IP {number}"),
+    }
+}
+
 fn conversations_table(
     flows: Vec<FlowRecord>,
     page: usize,
@@ -4216,6 +4282,14 @@ fn conversations_table(
             .map(|flow| (flow.id.0.to_string(), conversation_filter(flow)))
             .collect::<BTreeMap<_, _>>(),
     );
+    let endpoint_width = if flows
+        .iter()
+        .any(|flow| flow.key.endpoint_a.address.is_ipv6() || flow.key.endpoint_b.address.is_ipv6())
+    {
+        400.0
+    } else {
+        196.0
+    };
     let rows = flows
         .into_iter()
         .map(|flow| {
@@ -4234,7 +4308,7 @@ fn conversations_table(
             DataRow::new(
                 flow.id.0.to_string(),
                 vec![
-                    format!("{:?}", flow.key.transport),
+                    transport_label(flow.key.transport),
                     flow.key.endpoint_a.to_string(),
                     flow.key.endpoint_b.to_string(),
                     flow.packets_ab.to_string(),
@@ -4264,8 +4338,8 @@ fn conversations_table(
                 "conversations",
                 vec![
                     DataColumn::new("protocol", "Protocol").width(100.0),
-                    DataColumn::new("endpoint-a", "Endpoint A").width(400.0),
-                    DataColumn::new("endpoint-b", "Endpoint B").width(400.0),
+                    DataColumn::new("endpoint-a", "Endpoint A").width(endpoint_width),
+                    DataColumn::new("endpoint-b", "Endpoint B").width(endpoint_width),
                     DataColumn::new("packets-ab", "Packets A→B").width(120.0),
                     DataColumn::new("packets-ba", "Packets B→A").width(120.0),
                     DataColumn::new("bytes-ab", "Bytes A→B").width(110.0),
@@ -4280,13 +4354,12 @@ fn conversations_table(
                 rows,
             )
             .scrollable()
-            .on_row_select(move |id, _, cx| {
+            .on_row_select(move |id, window, cx| {
                 if let Some(filter) = filters.get(id.as_ref()) {
                     let filter = filter.clone();
                     let _ = root.update(cx, |this, cx| {
                         this.apply_filter_text(filter, cx);
-                        this.set_analysis_tab(AnalysisTab::Packets);
-                        cx.notify();
+                        this.show_analysis(AnalysisTab::Packets, window, cx);
                     });
                 }
             }),
@@ -4474,7 +4547,7 @@ fn statistics_view(
             DataRow::new(
                 flow.id.0.to_string(),
                 vec![
-                    format!("{:?}", flow.key.transport),
+                    transport_label(flow.key.transport),
                     flow.key.endpoint_a.to_string(),
                     flow.key.endpoint_b.to_string(),
                     flow.total_packets().to_string(),
@@ -4633,20 +4706,21 @@ fn downsample_timeline(
 fn packet_table(
     rows: Arc<RwLock<VecDeque<PacketTableRow>>>,
     view: &CaptureSessionViewState,
-    scroll: UniformListScrollHandle,
     root: WeakEntity<NexrayRoot>,
     theme: Theme,
     list_height: f32,
-    settings: &AppSettings,
+    controls: &NexrayRoot,
+    width: f32,
 ) -> AnyElement {
-    let columns = columns_for_time(settings.packet_columns, settings.time_display_mode);
+    let settings = &controls.settings_file.settings;
+    let columns = fitted_columns(settings.packet_columns, settings.time_display_mode, width);
     let colorization = settings.protocol_colorization;
     let selected_packets = view.selected_packets.clone();
     let minimum_width = columns
         .order
         .iter()
         .filter(|column| columns.visible[column.index()])
-        .map(|column| columns.width(*column).map_or(240.0, f32::from))
+        .map(|column| columns.width(*column).map_or(180.0, f32::from))
         .sum::<f32>();
     let empty_message = if view.applied_filter.is_some() {
         "No packets match the display filter. Clear or edit the filter."
@@ -4658,13 +4732,19 @@ fn packet_table(
         .h(px(TABLE_HEADER_HEIGHT))
         .flex()
         .items_center()
-        .text_color(theme.muted_foreground())
+        .bg(theme.muted())
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .children(
             columns
                 .order
                 .into_iter()
                 .filter(|column| columns.visible[column.index()])
-                .map(|column| packet_column_cell(column.label(), column, columns)),
+                .map(|column| {
+                    packet_column_cell(column.label(), column, columns)
+                        .when(column != PacketColumn::Info, |cell| {
+                            cell.border_r_1().border_color(theme.border())
+                        })
+                }),
         );
     let row_count = rows.read().len();
     let list_theme = theme.clone();
@@ -4678,7 +4758,7 @@ fn packet_table(
                 let row_id = row.id;
                 let selected = selected_packets.contains(&row_id);
                 div()
-                    .id(format!("packet-row-{}", row_id.0))
+                    .id(("packet-row", row_id.0))
                     .accessibility(
                         AccessibilityProps::new(Role::Row)
                             .label(row.cells.join(" · "))
@@ -4689,10 +4769,14 @@ fn packet_table(
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .border_b_1()
-                    .border_color(list_theme.border().opacity(0.55))
+                    .font_family(MONO)
+                    .text_size(px(12.5))
+                    .when(selected, |row| row.text_color(gpui::rgb(0xffffff)))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(list_theme.primary().opacity(0.21)))
+                    })
                     .bg(if selected {
-                        list_theme.primary().opacity(0.16)
+                        selection_color()
                     } else if colorization && row.semantic != PacketRowSemantic::Normal {
                         packet_row_background(row.semantic, &list_theme)
                     } else if index % 2 == 1 {
@@ -4701,9 +4785,10 @@ fn packet_table(
                         list_theme.background()
                     })
                     .cursor_pointer()
-                    .on_click(move |event, _, cx| {
+                    .on_click(move |event, window, cx| {
                         let modifiers = event.modifiers();
                         let _ = entity.update(cx, |this, cx| {
+                            this.control_focus["packets"].focus(window, cx);
                             this.select_packet_with_intent(
                                 row_id,
                                 modifiers.shift,
@@ -4719,11 +4804,7 @@ fn packet_table(
                             .filter(|column| columns.visible[column.index()])
                             .map(|column| {
                                 packet_column_cell(
-                                    if selected && column == PacketColumn::Number {
-                                        format!("▶ {}", row.cells[column.index()])
-                                    } else {
-                                        row.cells[column.index()].clone()
-                                    },
+                                    row.cells[column.index()].clone(),
                                     column,
                                     columns,
                                 )
@@ -4734,24 +4815,34 @@ fn packet_table(
             .collect()
     })
     .height(px(list_height))
-    .track_scroll(scroll);
+    .item_height(px(TABLE_ROW_HEIGHT))
+    .track_scroll(controls.packet_scroll.clone());
+    let page = ((list_height / TABLE_ROW_HEIGHT) as usize)
+        .saturating_sub(1)
+        .max(1);
     div()
         .id("packet-table")
+        .debug_selector(|| "packet-table".to_owned())
         .accessibility(AccessibilityProps::new(Role::Table).label("Captured packets"))
-        .tab_index(0)
+        .track_focus(&controls.control_focus["packets"])
         .key_context("NexrayPacketTable")
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end")
-                && keyboard_root
-                    .update(cx, |this, cx| {
-                        let handled = this
-                            .navigate_packet(&event.keystroke.key, event.keystroke.modifiers.shift);
-                        if handled {
-                            cx.notify();
-                        }
-                        handled
-                    })
-                    .unwrap_or(false)
+            if matches!(
+                event.keystroke.key.as_str(),
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown"
+            ) && keyboard_root
+                .update(cx, |this, cx| {
+                    let handled = this.navigate_packet(
+                        &event.keystroke.key,
+                        event.keystroke.modifiers.shift,
+                        page,
+                    );
+                    if handled {
+                        cx.notify();
+                    }
+                    handled
+                })
+                .unwrap_or(false)
             {
                 cx.stop_propagation();
             }
@@ -4780,6 +4871,7 @@ fn packet_table(
                 .min_w_0()
                 .w_full()
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .child(
                     div()
                         .w(px(minimum_width))
@@ -4866,10 +4958,13 @@ fn compact_detail_rows(
             .gap_1()
             .overflow_hidden()
             .whitespace_nowrap()
-            .bg(if selected {
-                theme.primary().opacity(0.12)
-            } else {
-                theme.background()
+            .cursor_pointer()
+            .when(selected, |row| {
+                row.bg(selection_color()).text_color(gpui::rgb(0xffffff))
+            })
+            .when(!selected, |row| {
+                row.when(depth == 0, |row| row.bg(theme.muted().opacity(0.62)))
+                    .hover(|style| style.bg(theme.primary().opacity(0.14)))
             })
             .on_click(move |_, window, cx| {
                 select_focus.focus(window, cx);
@@ -4895,7 +4990,11 @@ fn compact_detail_rows(
                                 IconName::ChevronRight
                             })
                             .size(12.0)
-                            .color(theme.muted_foreground()),
+                            .color(if selected {
+                                gpui::rgb(0xffffff).into()
+                            } else {
+                                theme.muted_foreground()
+                            }),
                         )
                     })
                     .when(branch, |marker| {
@@ -4904,19 +5003,27 @@ fn compact_detail_rows(
                             toggle_focus.focus(window, cx);
                             let _ = toggle_root.update(cx, |this, cx| {
                                 this.toggle_detail_node(id);
+                                this.select_detail_node(id);
                                 cx.notify();
                             });
                         })
                     }),
             )
-            .child(div().flex_shrink_0().child(node.label.to_string()))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(depth == 0, |label| {
+                        label.font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .child(node.label.to_string()),
+            )
             .when_some(node.value.as_ref(), |row, value| {
                 row.child(
                     div()
                         .min_w_0()
                         .text_ellipsis()
                         .overflow_hidden()
-                        .text_color(theme.muted_foreground())
+                        .when(!selected, |v| v.text_color(theme.muted_foreground()))
                         .child(value.to_string()),
                 )
             })
@@ -4943,7 +5050,7 @@ fn packet_inspector(
     analysis: &SessionAnalysis,
     root: WeakEntity<NexrayRoot>,
     theme: Theme,
-    bytes_per_row: usize,
+    inspector: &InspectorScroll,
     height: f32,
     detail_focus: gpui::FocusHandle,
 ) -> AnyElement {
@@ -4988,8 +5095,11 @@ fn packet_inspector(
             &theme,
         ));
     }
+    let detail_scroll = inspector.details.clone();
     let tree = div()
         .id("packet-details")
+        .debug_selector(|| "packet-details".to_owned())
+        .track_scroll(&inspector.details)
         .accessibility(AccessibilityProps::new(Role::Tree).label("Packet Details"))
         .track_focus(&detail_focus)
         .key_context("GuicTreeView")
@@ -5014,6 +5124,13 @@ fn packet_inspector(
             let _ = keyboard_root.update(cx, |this, cx| {
                 match outcome {
                     TreeNavigationOutcome::Select(id) => {
+                        if let Some(index) = navigation
+                            .visible_node_ids()
+                            .iter()
+                            .position(|node| node == &id)
+                        {
+                            detail_scroll.scroll_to_item(index);
+                        }
                         if let Ok(id) = id.parse() {
                             this.select_detail_node(id);
                         }
@@ -5021,6 +5138,7 @@ fn packet_inspector(
                     TreeNavigationOutcome::Toggle(id) => {
                         if let Ok(id) = id.parse() {
                             this.toggle_detail_node(id);
+                            this.select_detail_node(id);
                         }
                     }
                     TreeNavigationOutcome::Noop => {}
@@ -5032,7 +5150,7 @@ fn packet_inspector(
         .h(px((height - 32.0).max(0.0)))
         .overflow_y_scroll()
         .children(rows);
-    let bytes_per_row = bytes_per_row.clamp(8, 32);
+    let bytes_per_row = inspector.columns;
     let packet_bytes = packet.bytes.clone();
     let highlighted = view.highlighted_bytes.clone();
     let rendered_highlight = highlighted.clone();
@@ -5048,11 +5166,14 @@ fn packet_inspector(
                     bytes_per_row,
                     rendered_highlight.as_ref(),
                     &hex_theme,
+                    &root,
                 )
             })
             .collect()
     })
-    .height(px((height - 32.0).max(0.0)));
+    .height(px((height - 32.0).max(0.0)))
+    .item_height(px(21.0))
+    .track_scroll(inspector.hex.clone());
     // Clipboard text is only needed on demand. In particular, never allocate
     // one String per captured byte while rendering a virtualized inspector.
     let hex_bytes = packet_bytes.clone();
@@ -5079,10 +5200,18 @@ fn packet_inspector(
                 .child(
                     div()
                         .h(px(29.0))
+                        .bg(theme.muted())
                         .px_2()
                         .flex()
                         .items_center()
-                        .child("Packet Details"),
+                        .justify_between()
+                        .child(format!("Packet details   #{}", packet.id))
+                        .when_some(highlighted.as_ref(), |bar, range| {
+                            bar.child(div().text_color(theme.muted_foreground()).child(format!(
+                                "Offset 0x{:04x}   ·   {} B",
+                                range.offset, range.length
+                            )))
+                        }),
                 )
                 .child(Separator::new())
                 .child(tree),
@@ -5099,11 +5228,12 @@ fn packet_inspector(
                 .child(
                     div()
                         .h(px(29.0))
+                        .bg(theme.muted())
                         .px_2()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child("Packet Bytes")
+                        .child(format!("Packet bytes   {} B", packet_bytes.len()))
                         .child(
                             div()
                                 .flex()
@@ -5111,7 +5241,7 @@ fn packet_inspector(
                                 .child(
                                     Button::new("Copy Hex")
                                         .size(ComponentSize::Small)
-                                        .secondary()
+                                        .ghost()
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 clipboard_hex(&hex_bytes),
@@ -5121,7 +5251,7 @@ fn packet_inspector(
                                 .child(
                                     Button::new("Copy ASCII")
                                         .size(ComponentSize::Small)
-                                        .secondary()
+                                        .ghost()
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 clipboard_ascii(&ascii_bytes),
@@ -5132,7 +5262,7 @@ fn packet_inspector(
                                     actions.child(
                                         Button::new("Copy Field")
                                             .size(ComponentSize::Small)
-                                            .secondary()
+                                            .ghost()
                                             .on_click(move |_, _, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     clipboard_hex(&selected_bytes),
@@ -5180,6 +5310,7 @@ fn hex_inspector_row(
     bytes_per_row: usize,
     highlighted: Option<&ByteRange>,
     theme: &Theme,
+    root: &WeakEntity<NexrayRoot>,
 ) -> AnyElement {
     let start = row.saturating_mul(bytes_per_row);
     let selected_end = highlighted.and_then(ByteRange::end);
@@ -5188,12 +5319,12 @@ fn hex_inspector_row(
             selected_end.is_some_and(|selected_end| index >= range.offset && index < selected_end)
         })
     };
-    let mut hex = div().flex().flex_shrink_0().items_center().ml_3();
-    let mut ascii = div().flex().flex_shrink_0().items_center().ml_3();
+    let mut hex = div().flex().flex_shrink_0().items_center().ml_2();
+    let mut ascii = div().flex().flex_shrink_0().items_center().ml_2();
     for index in start..start.saturating_add(bytes_per_row) {
         let selected = byte_is_selected(index);
         let background = if selected {
-            theme.primary().opacity(0.28)
+            selection_color()
         } else {
             theme.background()
         };
@@ -5207,32 +5338,50 @@ fn hex_inspector_row(
                 '.'
             }
         });
+        let cell = |kind: &'static str, width, value: String| {
+            let root = root.clone();
+            let hover = theme.primary().opacity(0.23);
+            div()
+                .id((kind, index))
+                .w(px(width))
+                .flex_shrink_0()
+                .bg(background)
+                .text_center()
+                .when(selected, |cell| cell.text_color(gpui::rgb(0xffffff)))
+                .when(index < bytes.len(), |cell| {
+                    cell.cursor_pointer()
+                        .when(!selected, |cell| cell.hover(move |style| style.bg(hover)))
+                        .on_click(move |_, window, cx| {
+                            let _ = root.update(cx, |this, cx| {
+                                this.inspect_byte(index);
+                                this.control_focus["details"].focus(window, cx);
+                                cx.notify();
+                            });
+                        })
+                })
+                .child(value)
+        };
         hex = hex.child(
-            div()
-                .w(px(22.0))
-                .flex_shrink_0()
-                .bg(background)
-                .child(hex_value),
+            cell("hex-byte", 22.0, hex_value)
+                .when(index > start && (index - start).is_multiple_of(8), |cell| {
+                    cell.ml(px(8.0))
+                }),
         );
-        ascii = ascii.child(
-            div()
-                .w(px(8.0))
-                .flex_shrink_0()
-                .bg(background)
-                .child(ascii_value.to_string()),
-        );
+        ascii = ascii.child(cell("ascii-byte", 8.0, ascii_value.to_string()));
     }
     div()
-        .h(px(24.0))
+        .h(px(21.0))
         .w_full()
-        .font_family(theme.typography.mono_family.clone())
+        .font_family(MONO)
+        .text_size(px(12.5))
         .px_2()
         .flex()
         .items_center()
         .whitespace_nowrap()
         .child(
             div()
-                .w(px(68.0))
+                .w(px(60.0))
+                .text_color(theme.muted_foreground())
                 .flex_shrink_0()
                 .child(format!("{start:08x}")),
         )
@@ -5271,29 +5420,34 @@ fn packet_column_cell(
 ) -> gpui::Div {
     let value = value.into();
     match settings.width(column) {
-        Some(width) => fixed_packet_cell(value, f32::from(width)),
+        Some(width) => fixed_packet_cell(value, f32::from(width)).when(
+            matches!(
+                column,
+                PacketColumn::Number | PacketColumn::Time | PacketColumn::Length
+            ),
+            |cell| cell.text_right(),
+        ),
         None => flexible_packet_cell(value),
     }
-}
-
-fn query_bar_extra_height(has_recent_filters: bool, has_filter_error: bool) -> f32 {
-    let recent_filter_row = if has_recent_filters { 32.0 } else { 0.0 };
-    let filter_error_row = if has_filter_error { 28.0 } else { 0.0 };
-    recent_filter_row + filter_error_row
 }
 
 fn packet_workspace_dimensions(
     viewport_height: f32,
     inspector_percent: u8,
-    query_extra_height: f32,
+    live_extra_height: f32,
 ) -> (f32, f32) {
-    let workspace_height = (viewport_height - 180.0 - query_extra_height.max(0.0)).max(300.0);
+    let workspace_height = (viewport_height - 104.0 - live_extra_height.max(0.0)).max(300.0);
     let ratio = f32::from(inspector_percent.clamp(25, 70)) / 100.0;
     let inspector_height = (workspace_height * ratio).max(150.0);
     // The packet table adds a 30 px header, a 1 px separator, and two 1 px
     // borders around the list. Reserve the 8 px gap above the inspector too.
-    let packet_list_height = (workspace_height - inspector_height - 41.0).max(120.0);
-    (packet_list_height, inspector_height)
+    let available = workspace_height - 41.0;
+    // Give any fractional row to the inspector so keyboard paging lands on whole rows.
+    let rows = ((available - inspector_height) / TABLE_ROW_HEIGHT)
+        .floor()
+        .max(2.0);
+    let packet_list_height = rows * TABLE_ROW_HEIGHT;
+    (packet_list_height, available - packet_list_height)
 }
 
 impl Render for NexrayRoot {
@@ -5305,23 +5459,37 @@ impl Render for NexrayRoot {
         #[cfg(target_os = "windows")]
         let viewport_height = viewport_height - windows_titlebar::TITLEBAR_HEIGHT;
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let viewport_height = viewport_height - 40.0;
+        let viewport_height = viewport_height - 32.0;
         #[cfg(target_os = "linux")]
         let viewport_height = viewport_height
             - if window_chrome::needs_titlebar(window.window_decorations(), window.is_fullscreen())
             {
-                40.0
+                36.0
             } else {
                 0.0
             };
-        let query_extra_height = query_bar_extra_height(
-            !self.settings_file.settings.recent_filters.is_empty(),
-            self.filter_error.is_some(),
-        );
+        let width = window.viewport_size().width.as_f32() - 16.0;
+        let live_extra_height = if self.live_session.is_some() {
+            48.0
+        } else {
+            0.0
+        };
+        let bytes_per_row =
+            fitted_bytes_per_row(width, self.settings_file.settings.hex_bytes_per_row);
+        if self.inspector.columns != bytes_per_row {
+            self.inspector.columns = bytes_per_row;
+            let view = self
+                .live_session
+                .as_ref()
+                .map(|s| &s.view)
+                .or_else(|| self.session.as_ref().map(|s| &s.view));
+            self.inspector
+                .reveal(view.and_then(|v| v.highlighted_bytes.as_ref()));
+        }
         let (packet_list_height, inspector_height) = packet_workspace_dimensions(
             viewport_height,
             self.settings_file.settings.inspector_height_percent,
-            query_extra_height,
+            live_extra_height,
         );
         let can_recover = !loading
             && !self.recovery_files.is_empty()
@@ -5337,336 +5505,105 @@ impl Render for NexrayRoot {
         });
         let body = if let Some(utility_view) = self.utility_view {
             self.utility_panel(utility_view, cx)
-        } else if let Some(session) = self
+        } else if let Some((session, store, source)) = self
             .live_session
             .as_ref()
+            .map(|s| (&s.analysis, &s.store, &s.source))
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .map(|s| (&s.analysis, &s.store, &s.source))
+            })
             .filter(|_| !self.interface_selection_open)
         {
-            let snapshot = if matches!(
-                session.view.active_analysis_tab,
-                AnalysisTab::Endpoints | AnalysisTab::Statistics
-            ) {
-                session.statistics.lock().snapshot()
-            } else {
-                StatisticsSnapshot::default()
+            let statistics = || match &self.live_session {
+                Some(s) => s.statistics.lock().snapshot(),
+                None => self
+                    .session
+                    .as_ref()
+                    .expect("file session")
+                    .statistics
+                    .snapshot(),
             };
-            let counters = session.counters();
-            let (packets_per_second, bytes_per_second) = session.average_rates();
-            let running = session.is_running();
-            let capture_state = session.state();
-            let dirty = session.is_dirty();
-            let paused = session.view.follow_mode != FollowMode::FollowingTail;
-            let no_selection = session.view.selected_packets.is_empty();
-            let table = packet_table(
-                Arc::clone(&session.table_rows),
-                &session.view,
-                self.packet_scroll.clone(),
-                cx.weak_entity(),
-                theme.clone(),
-                packet_list_height,
-                &self.settings_file.settings,
-            );
-            let inspector = packet_inspector(
-                &session.store,
-                &session.analysis,
-                cx.weak_entity(),
-                theme.clone(),
-                self.settings_file.settings.hex_bytes_per_row,
-                inspector_height,
-                self.control_focus["details"].clone(),
-            );
+            let flows = || match &self.live_session {
+                Some(s) => s.flows.lock().snapshot(),
+                None => self
+                    .session
+                    .as_ref()
+                    .expect("file session")
+                    .flows
+                    .snapshot(),
+            };
             let active_tab = session.view.active_analysis_tab;
-            let tab_bar = analysis_tabs(active_tab, cx.weak_entity());
             let analysis = match active_tab {
                 AnalysisTab::Packets => div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(table)
-                    .child(inspector)
+                    .flex_shrink_0()
+                    .child(packet_table(
+                        Arc::clone(&session.table_rows),
+                        &session.view,
+                        cx.weak_entity(),
+                        theme.clone(),
+                        packet_list_height,
+                        self,
+                        width,
+                    ))
+                    .child(packet_inspector(
+                        store,
+                        session,
+                        cx.weak_entity(),
+                        theme.clone(),
+                        &self.inspector,
+                        inspector_height,
+                        self.control_focus["details"].clone(),
+                    ))
                     .into_any_element(),
-                AnalysisTab::Conversations => conversations_table(
-                    session.flows.lock().snapshot(),
-                    self.analysis_page,
-                    cx.weak_entity(),
-                ),
+                AnalysisTab::Conversations => {
+                    conversations_table(flows(), self.analysis_page, cx.weak_entity())
+                }
                 AnalysisTab::Endpoints => {
-                    endpoints_table(&snapshot, self.analysis_page, cx.weak_entity())
+                    endpoints_table(&statistics(), self.analysis_page, cx.weak_entity())
                 }
                 AnalysisTab::Statistics => {
-                    let has_filtered = session.filtered_statistics.is_some();
-                    let scope = if session.view.statistics_scope
-                        == StatisticsScope::DisplayedPackets
-                        && has_filtered
+                    if session.view.statistics_scope == StatisticsScope::DisplayedPackets
+                        && let Some(filtered) = &session.filtered_statistics
                     {
-                        StatisticsScope::DisplayedPackets
-                    } else {
-                        StatisticsScope::AllPackets
-                    };
-                    if scope == StatisticsScope::DisplayedPackets {
-                        let filtered = session
-                            .filtered_statistics
-                            .as_ref()
-                            .map(StatisticsAggregator::snapshot)
-                            .unwrap_or_default();
-                        let flows = session
-                            .filtered_flows
-                            .as_ref()
-                            .map(FlowAggregator::snapshot)
-                            .unwrap_or_default();
-                        statistics_view(&filtered, flows, scope, has_filtered, cx.weak_entity())
+                        statistics_view(
+                            &filtered.snapshot(),
+                            session
+                                .filtered_flows
+                                .as_ref()
+                                .map(FlowAggregator::snapshot)
+                                .unwrap_or_default(),
+                            StatisticsScope::DisplayedPackets,
+                            true,
+                            cx.weak_entity(),
+                        )
                     } else {
                         statistics_view(
-                            &snapshot,
-                            session.flows.lock().snapshot(),
-                            scope,
-                            has_filtered,
+                            &statistics(),
+                            flows(),
+                            StatisticsScope::AllPackets,
+                            session.filtered_statistics.is_some(),
                             cx.weak_entity(),
                         )
                     }
                 }
             };
-            div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div().flex().items_center().gap_2()
-                        .child(self.interfaces_button(cx))
-                        .child(div().child(Label::new(if running {
-                            "Live Capture"
-                        } else {
-                            "Stopped Capture"
-                        }))
-                        .child(div()
-                            .text_size(px(theme.typography.text_sm))
-                            .text_color(theme.muted_foreground())
-                            .child(format!(
-                            "{:?} · {} · {} retained · {} received / {} bytes · {} pkt/s · {} B/s · {} queue drops · {} retention drops · {} parse failures · {} conversations · kernel drops {}{}{}",
-                            capture_state,
-                            session.source.label(),
-                            session.store.len(),
-                            counters.packets_received,
-                            counters.bytes_received,
-                            packets_per_second,
-                            bytes_per_second,
-                            counters.packets_dropped_queue,
-                            counters.packets_dropped_retention,
-                            counters.parse_failures,
-                            session.flows.lock().len(),
-                            counters.kernel_dropped.map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
-                            if dirty { " · unsaved" } else { " · saved" },
-                            if session.recovery_warning.lock().is_some() { " · recovery unavailable (see Diagnostics)" } else { "" }
-                        )))),
-                    )
-                    .child(self.query_bars(cx))
-                    .child(
-                        div().w_full().flex().items_center().justify_between().gap_2()
-                            .child(div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new(if running {
-                                    "Stop Capture"
-                                } else {
-                                    "Start New Capture"
-                                })
-                                .size(ComponentSize::Small)
-                                .danger()
-                                .disabled(!running && !self.capture_capabilities.live_capture)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.request_toggle_capture(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(Button::new("Save Capture…").size(ComponentSize::Small).on_click(cx.listener(
-                                |this, _, _, cx| this.save_capture(ExportScope::EntireSession, cx),
-                            )))
-                            .child(Button::new("Export Displayed…").size(ComponentSize::Small).secondary().on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.save_capture(ExportScope::DisplayedPackets, cx);
-                                }),
-                            ))
-                            .child(
-                                Button::new("Export Selected…")
-                                    .size(ComponentSize::Small)
-                                    .secondary()
-                                    .disabled(no_selection)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_capture(ExportScope::SelectedPackets, cx);
-                                    })),
-                            )
-                            .when(paused, |actions| {
-                                actions.child(Button::new("Jump to Latest").size(ComponentSize::Small).primary().on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(session) = &mut this.live_session {
-                                            session.view.follow_mode = FollowMode::FollowingTail;
-                                        }
-                                        this.packet_scroll.scroll_to_bottom();
-                                        cx.notify();
-                                    }),
-                                ))
-                            })
-                            .when(saving, |actions| actions.child(
-                                Button::new("Cancel Export").size(ComponentSize::Small).danger().on_click(cx.listener(
-                                    |this, _, _, cx| { this.cancel_save(); cx.notify(); },
-                                )),
-                            )),
-                            )
-                            .child(tab_bar.flex_shrink_0())
-                    )
-                    .when(active_tab == AnalysisTab::Statistics
-                        && session.view.applied_filter.is_some()
-                        && session.filtered_statistics.is_none(), |panel| panel.child(Label::new(
-                            "Displayed statistics expired after retention. Stop capture and reapply the filter to refresh."
-                        )))
-                    .child(analysis)
-        } else if let Some(session) = self
-            .session
-            .as_ref()
-            .filter(|_| !self.interface_selection_open)
-        {
-            let snapshot = if matches!(
-                session.view.active_analysis_tab,
-                AnalysisTab::Endpoints | AnalysisTab::Statistics
-            ) {
-                session.statistics.snapshot()
-            } else {
-                StatisticsSnapshot::default()
-            };
-            let no_selection = session.view.selected_packets.is_empty();
-            let table = packet_table(
-                Arc::clone(&session.table_rows),
-                &session.view,
-                self.packet_scroll.clone(),
-                cx.weak_entity(),
-                theme.clone(),
-                packet_list_height,
-                &self.settings_file.settings,
-            );
-            let inspector = packet_inspector(
-                &session.store,
-                &session.analysis,
-                cx.weak_entity(),
-                theme.clone(),
-                self.settings_file.settings.hex_bytes_per_row,
-                inspector_height,
-                self.control_focus["details"].clone(),
-            );
-            let active_tab = session.view.active_analysis_tab;
-            let tab_bar = analysis_tabs(active_tab, cx.weak_entity());
-            let analysis = match active_tab {
-                AnalysisTab::Packets => div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(table)
-                    .child(inspector)
-                    .into_any_element(),
-                AnalysisTab::Conversations => conversations_table(
-                    session.flows.snapshot(),
-                    self.analysis_page,
-                    cx.weak_entity(),
-                ),
-                AnalysisTab::Endpoints => {
-                    endpoints_table(&snapshot, self.analysis_page, cx.weak_entity())
-                }
-                AnalysisTab::Statistics => {
-                    let has_filtered = session.filtered_statistics.is_some();
-                    let scope = if session.view.statistics_scope
-                        == StatisticsScope::DisplayedPackets
-                        && has_filtered
-                    {
-                        StatisticsScope::DisplayedPackets
-                    } else {
-                        StatisticsScope::AllPackets
-                    };
-                    if scope == StatisticsScope::DisplayedPackets {
-                        let filtered = session
-                            .filtered_statistics
-                            .as_ref()
-                            .map(StatisticsAggregator::snapshot)
-                            .unwrap_or_default();
-                        let flows = session
-                            .filtered_flows
-                            .as_ref()
-                            .map(FlowAggregator::snapshot)
-                            .unwrap_or_default();
-                        statistics_view(&filtered, flows, scope, has_filtered, cx.weak_entity())
-                    } else {
-                        statistics_view(
-                            &snapshot,
-                            session.flows.snapshot(),
-                            scope,
-                            has_filtered,
-                            cx.weak_entity(),
-                        )
-                    }
-                }
-            };
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.interfaces_button(cx))
-                        .child(Label::new(session.source.label()).secondary(format!(
-                            "{} packets · {} bytes · {} conversations",
-                            session.store.len(),
-                            session.store.metadata().retained_bytes,
-                            session.flows.len()
-                        ))),
-                )
+            let expired = active_tab == AnalysisTab::Statistics
+                && session.view.applied_filter.is_some()
+                && session.filtered_statistics.is_none();
+            div().size_full().flex().flex_col().gap_1()
+                .child(self.session_toolbar(&session.view, source, cx))
+                .when_some(self.live_session.as_ref(), |panel, live| {
+                    panel.child(self.live_status(live, &theme, cx))
+                })
                 .child(self.query_bars(cx))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("Save Capture As…")
-                                        .size(ComponentSize::Small)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_capture_as(
-                                                ExportScope::EntireSession,
-                                                true,
-                                                cx,
-                                            )
-                                        })),
-                                )
-                                .child(
-                                    Button::new("Export Displayed…")
-                                        .size(ComponentSize::Small)
-                                        .secondary()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_capture(ExportScope::DisplayedPackets, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("Export Selected…")
-                                        .size(ComponentSize::Small)
-                                        .secondary()
-                                        .disabled(no_selection)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_capture(ExportScope::SelectedPackets, cx);
-                                        })),
-                                ),
-                        )
-                        .child(tab_bar.flex_shrink_0()),
-                )
+                .when(expired, |panel| panel.child(Label::new(
+                    "Displayed statistics expired after retention. Stop capture and reapply the filter to refresh."
+                )))
                 .child(analysis)
         } else {
             div()
@@ -5676,18 +5613,21 @@ impl Render for NexrayRoot {
                 .gap_2()
                 .child(
                     div().w_full().flex().items_center().justify_between()
-                    .child(div().when(self.active_session_id().is_some(), |actions| {
+                    .child(div().flex().items_center().gap_3()
+                        .child(div().text_size(px(18.0)).font_weight(gpui::FontWeight::SEMIBOLD).child("Capture interfaces"))
+                        .child(div().text_color(theme.muted_foreground()).child(format!("{} detected", self.interfaces.len())))
+                        .when(self.active_session_id().is_some(), |actions| {
                         actions.child(Button::new("Return to Capture")
                             .size(ComponentSize::Small)
                             .secondary()
-                            .on_click(cx.listener(|this, _, _, cx| this.return_to_capture(cx))))
+                            .on_click(cx.listener(|this, _, window, cx| { this.workspace_focus.focus(window,cx); this.return_to_capture(cx); })))
                     }))
                     .child(
                         div()
                             .flex()
                             .gap_1()
                             .child(
-                                Button::new("Open…")
+                                Button::new("Open capture…")
                                     .size(ComponentSize::Small)
                                     .secondary()
                                     .disabled(saving || loading)
@@ -5700,7 +5640,7 @@ impl Render for NexrayRoot {
                                     .size(ComponentSize::Small)
                                     .secondary()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.interfaces = this.services.interfaces.discover();
+                                        this.refresh_interfaces();
                                         cx.notify();
                                     })),
                             )
@@ -5709,7 +5649,8 @@ impl Render for NexrayRoot {
                                     Button::new("Recover")
                                         .size(ComponentSize::Small)
                                         .secondary()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.workspace_focus.focus(window,cx);
                                             this.recover_latest_capture(cx)
                                         })),
                                 )
@@ -5729,16 +5670,15 @@ impl Render for NexrayRoot {
                                 Button::new("Start Capture")
                                     .size(ComponentSize::Small)
                                     .primary()
-                                    .disabled(!self.capture_capabilities.live_capture || self.interfaces.iter()
-                                        .find(|interface| self.selected_interface.as_deref() == Some(interface.name.as_ref()))
-                                        .is_some_and(|interface| interface.capture_unavailable_reason.is_some()))
+                                    .disabled(loading || !self.capture_capabilities.live_capture ||
+                                        self.selected_adapter().is_none_or(|adapter| adapter.capture_unavailable_reason.is_some()))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.request_toggle_capture(window, cx);
                                     })),
                             ),
                     ),
                 )
-                .child(self.capture_options(cx))
+                .child(div().py_2().px_2().bg(theme.muted()).rounded(px(theme.radius.md)).child(self.capture_options(cx)))
                 .when_some(load_preview_rows, |home, rows| {
                     home.child(
                         div()
@@ -5766,49 +5706,16 @@ impl Render for NexrayRoot {
                             ),
                     )
                 })
-                .when(
-                    !self.settings_file.settings.recent_files.is_empty(),
-                    |home| {
-                        home.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(Label::new("Recent captures"))
-                                .children(
-                                    self.settings_file
-                                        .settings
-                                        .recent_files
-                                        .iter()
-                                        .take(4)
-                                        .cloned()
-                                        .enumerate()
-                                        .map(|(index, path)| {
-                                            let label = path
-                                                .file_name()
-                                                .and_then(|name| name.to_str())
-                                                .unwrap_or("Capture")
-                                                .to_owned();
-                                            Button::new(label)
-                                                .id(format!("recent-capture-{index}"))
-                                                .size(ComponentSize::Small)
-                                                .secondary()
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.request_open_capture_path(path.clone(), window, cx);
-                                                }))
-                                        }),
-                                ),
-                        )
-                    },
-                )
+                .when(!loading, |home| home
+                .child(self.interface_summary(&theme))
                 .child(
                     CompactTable::new("interface-list", vec![
-                            DataColumn::new("name", "Interface").width(190.0),
-                            DataColumn::new("state", "State").width(90.0),
-                            DataColumn::new("default", "Route").width(90.0),
-                            DataColumn::new("addresses", "Addresses").width(360.0),
-                            DataColumn::new("mac", "MAC").width(160.0),
-                            DataColumn::new("mtu", "MTU").width(80.0),
+                            DataColumn::new("name", "Interface").width((width*0.25).max(170.0)),
+                            DataColumn::new("state", "State").width(108.0),
+                            DataColumn::new("default", "Route").width(80.0),
+                            DataColumn::new("addresses", "Addresses").width((width*0.75-458.0).max(170.0)),
+                            DataColumn::new("mac", "MAC address").width(164.0),
+                            DataColumn::new("mtu", "MTU").width(100.0),
                         ], self.interface_rows())
                         .scrollable()
                         .focusable(self.control_focus["interfaces"].clone())
@@ -5821,6 +5728,7 @@ impl Render for NexrayRoot {
                             cx.notify();
                         })),
                 )
+                .when(!self.settings_file.settings.recent_files.is_empty(), |home| home.child(self.recent_captures(saving, cx))))
         };
         let root = div()
             .text_size(px(
@@ -5866,7 +5774,7 @@ impl Render for NexrayRoot {
                 this.request_toggle_capture(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RefreshInterfaces, _, cx| {
-                this.interfaces = this.services.interfaces.discover();
+                this.refresh_interfaces();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ApplyDisplayFilter, _, cx| {
@@ -5878,59 +5786,68 @@ impl Render for NexrayRoot {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindPacketSummary, window, cx| {
+                if this.active_session_id().is_none() {
+                    this.status_message =
+                        "Open a capture or start capturing to search packets".to_owned();
+                    cx.notify();
+                    return;
+                }
+                this.utility_view = None;
+                this.interface_selection_open = false;
+                cx.notify();
                 let focus = this.packet_search_input.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }))
             .on_action(cx.listener(|this, _: &JumpToLatest, _, cx| {
-                if let Some(session) = &mut this.live_session {
-                    session.view.follow_mode = FollowMode::FollowingTail;
-                }
-                this.packet_scroll.scroll_to_bottom();
-                cx.notify();
+                this.jump_to_latest(cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowSettings, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+                this.workspace_focus.focus(window, cx);
                 this.utility_view = Some(UtilityView::Settings);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowDiagnostics, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowDiagnostics, window, cx| {
+                this.workspace_focus.focus(window, cx);
                 this.utility_view = Some(UtilityView::Diagnostics);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowFilterHelp, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowFilterHelp, window, cx| {
+                this.workspace_focus.focus(window, cx);
                 this.utility_view = Some(UtilityView::FilterHelp);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowAbout, _, cx| {
+            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
+                this.workspace_focus.focus(window, cx);
                 this.utility_view = Some(UtilityView::About);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CloseUtilityView, _, cx| {
+            .on_action(cx.listener(|this, _: &CloseUtilityView, window, cx| {
+                this.workspace_focus.focus(window, cx);
                 this.utility_view = None;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ShowPackets, _, cx| {
-                this.utility_view = None;
-                this.set_analysis_tab(AnalysisTab::Packets);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowPackets, window, cx| {
+                this.show_analysis(AnalysisTab::Packets, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowConversations, _, cx| {
-                this.utility_view = None;
-                this.set_analysis_tab(AnalysisTab::Conversations);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowConversations, window, cx| {
+                this.show_analysis(AnalysisTab::Conversations, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowEndpoints, _, cx| {
-                this.utility_view = None;
-                this.set_analysis_tab(AnalysisTab::Endpoints);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowEndpoints, window, cx| {
+                this.show_analysis(AnalysisTab::Endpoints, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowStatistics, _, cx| {
-                this.utility_view = None;
-                this.set_analysis_tab(AnalysisTab::Statistics);
-                cx.notify();
+            .on_action(cx.listener(|this, _: &ShowStatistics, window, cx| {
+                this.show_analysis(AnalysisTab::Statistics, window, cx);
             }));
         #[cfg(not(target_os = "macos"))]
         let mut root = root;
-        let mut content = div().flex().flex_col().flex_1().min_h_0().p_3().gap_2();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .py_1()
+            .gap_1();
         #[cfg(target_os = "windows")]
         {
             root = root.child(self.render_windows_titlebar(window, cx));
@@ -5974,6 +5891,10 @@ impl Render for NexrayRoot {
                     )),
             );
         }
+        let filter_error = self
+            .filter_error
+            .as_ref()
+            .filter(|_| !self.interface_selection_open && self.utility_view.is_none());
         let footer_status = if let Some(operation) = &self.save_operation {
             let progress = *operation.progress.lock();
             format!(
@@ -5999,6 +5920,8 @@ impl Render for NexrayRoot {
                 "Filtering {} / {} packets · {} matches",
                 progress.scanned_packets, progress.total_packets, progress.matching_packets
             )
+        } else if let Some(error) = filter_error {
+            format!("Invalid filter · {error}")
         } else {
             self.status_message.clone()
         };
@@ -6016,6 +5939,10 @@ impl Render for NexrayRoot {
             .child(
                 div()
                     .h(px(28.0))
+                    .border_t_1()
+                    .border_color(theme.border())
+                    .px_1()
+                    .text_size(px(theme.typography.text_sm))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -6029,11 +5956,25 @@ impl Render for NexrayRoot {
                             .text_ellipsis()
                             .text_size(px(theme.typography.text_sm))
                             .id("operation-status")
+                            .debug_selector(|| "operation-status".to_owned())
                             .accessibility(
-                                AccessibilityProps::new(Role::Status).label(footer_status.clone()),
+                                AccessibilityProps::new(if filter_error.is_some() {
+                                    Role::Alert
+                                } else {
+                                    Role::Status
+                                })
+                                .label(footer_status.clone()),
                             )
-                            .child(Label::new(footer_status).muted(true)),
+                            .text_color(if filter_error.is_some() {
+                                theme.danger()
+                            } else {
+                                theme.muted_foreground()
+                            })
+                            .child(footer_status),
                     )
+                    .when_some(self.session_counts(), |bar, counts| {
+                        bar.child(div().flex_shrink_0().child(counts))
+                    })
                     .when(loading, |footer| {
                         footer.child(
                             Button::new("Cancel Open")
@@ -6690,23 +6631,16 @@ mod tests {
         let tall = packet_workspace_dimensions(1_180.0, 42, 0.0);
         assert!(tall.0 > compact.0);
         assert!(tall.1 > compact.1);
-        assert!((compact.0 - 330.20).abs() < 0.01);
-        assert!((compact.1 - 268.80).abs() < 0.01);
-        assert!((tall.0 - 539.00).abs() < 0.01);
-        assert!((tall.1 - 420.00).abs() < 0.01);
-    }
-
-    #[test]
-    fn packet_workspace_reserves_dynamic_query_rows() {
-        assert_eq!(query_bar_extra_height(false, false), 0.0);
-        assert_eq!(query_bar_extra_height(true, false), 32.0);
-        assert_eq!(query_bar_extra_height(false, true), 28.0);
-        assert_eq!(query_bar_extra_height(true, true), 60.0);
-
-        let base = packet_workspace_dimensions(1_180.0, 42, 0.0);
-        let with_recent_filters = packet_workspace_dimensions(1_180.0, 42, 32.0);
-        assert!(with_recent_filters.0 < base.0);
-        assert!(with_recent_filters.1 < base.1);
+        for height in [528.0, 820.0, 1180.0] {
+            for extra in [0.0, 48.0] {
+                for percent in [25, 42, 70] {
+                    let (list, inspector) = packet_workspace_dimensions(height, percent, extra);
+                    assert!((list + inspector + 41.0 + 104.0 + extra - height).abs() < 0.01);
+                    assert!(list >= 2.0 * TABLE_ROW_HEIGHT && inspector >= 150.0);
+                    assert_eq!(list % TABLE_ROW_HEIGHT, 0.0);
+                }
+            }
+        }
     }
 
     #[test]
