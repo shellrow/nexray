@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 bytes.workspace = true
 nex-packet.workspace = true
-nexray-core = { path = "../nexray-core" }
+nexray-core = { version = "0.1", path = "../nexray-core" }
 thiserror.workspace = true
 
 [lints]

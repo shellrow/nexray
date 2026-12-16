@@ -98,7 +98,7 @@ impl NexrayRoot {
             let trigger = Button::new(menu.name.clone())
                 .id(format!("desktop-menu-{index}"))
                 .size(ComponentSize::Small)
-                .secondary()
+                .ghost()
                 .focusable(focus.clone())
                 .disabled(menu.disabled)
                 .on_click(cx.listener(move |this, _, window, cx| {

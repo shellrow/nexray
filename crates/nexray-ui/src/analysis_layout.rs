@@ -13,7 +13,7 @@ use guic::prelude::{
 };
 use std::rc::Rc;
 
-pub(super) const TABLE_ROW_HEIGHT: f32 = 24.0;
+pub(super) const TABLE_ROW_HEIGHT: f32 = 22.0;
 pub(super) const TABLE_HEADER_HEIGHT: f32 = 30.0;
 
 type RowHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -68,7 +68,13 @@ impl CompactTable {
 }
 
 impl RenderOnce for CompactTable {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state(format!("{}-vertical-scroll", self.id), cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
         let theme = Theme::global(cx);
         let columns = DataTable::new(self.id)
             .columns(self.columns)
@@ -110,14 +116,23 @@ impl RenderOnce for CompactTable {
             .items_center()
             .border_b_1()
             .border_color(theme.border())
-            .text_color(theme.muted_foreground())
+            .bg(theme.muted())
+            .font_weight(gpui::FontWeight::SEMIBOLD)
             .children(
                 columns
                     .iter()
                     .enumerate()
                     .map(|(index, column)| cell(column.title().clone(), index)),
             );
-        let mut table = div()
+        let height = TABLE_HEADER_HEIGHT
+            + 2.0
+            + if self.rows.is_empty() {
+                120.0
+            } else {
+                self.rows.len() as f32 * TABLE_ROW_HEIGHT
+            };
+        let table = div()
+            .when(self.scrollable, |table| table.h_full().flex().flex_col())
             .w_full()
             .min_w(px(width + 2.0))
             .rounded(px(theme.radius.lg))
@@ -129,8 +144,17 @@ impl RenderOnce for CompactTable {
             ))
             .line_height(px(20.0))
             .child(header);
+        let mut body = div()
+            .id(format!("{}-rows", self.id))
+            .when(self.scrollable, |body| {
+                body.flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&scroll)
+            });
         if self.rows.is_empty() {
-            table = table.child(
+            body = body.child(
                 div()
                     .h(px(120.0))
                     .flex()
@@ -162,12 +186,13 @@ impl RenderOnce for CompactTable {
                 .border_b_1()
                 .border_color(theme.border().opacity(0.55))
                 .bg(if row.is_selected() {
-                    theme.primary().opacity(0.16)
+                    super::selection_color()
                 } else if index % 2 == 1 {
                     theme.secondary().opacity(0.05)
                 } else {
                     theme.background()
                 })
+                .when(row.is_selected(), |row| row.text_color(gpui::rgb(0xffffff)))
                 .children(
                     row.cells()
                         .iter()
@@ -180,10 +205,20 @@ impl RenderOnce for CompactTable {
                 let key_handler = handler.clone();
                 let click_id = row.id().clone();
                 let key_id = click_id.clone();
+                let focus = self.focus_handle.clone();
+                let hover = theme.primary().opacity(0.16);
                 row_view = row_view
+                    .when(!row.is_selected(), |row| {
+                        row.hover(move |style| style.bg(hover))
+                    })
                     .when(self.focus_handle.is_none(), |row| row.tab_index(0))
                     .cursor_pointer()
-                    .on_click(move |_, window, cx| click_handler(&click_id, window, cx))
+                    .on_click(move |_, window, cx| {
+                        if let Some(focus) = &focus {
+                            focus.focus(window, cx);
+                        }
+                        click_handler(&click_id, window, cx);
+                    })
                     .on_key_down(move |event, window, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                             key_handler(&key_id, window, cx);
@@ -191,7 +226,7 @@ impl RenderOnce for CompactTable {
                         }
                     });
             }
-            table = table.child(row_view);
+            body = body.child(row_view);
         }
         div()
             .id(self.id)
@@ -199,8 +234,9 @@ impl RenderOnce for CompactTable {
             .w_full()
             .min_w_0()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .when(self.scrollable, |table| {
-                table.flex_1().min_h_0().overflow_y_scroll()
+                table.flex_1().min_h_0().max_h(px(height))
             })
             .when_some(self.focus_handle, |table, focus| table.track_focus(&focus))
             .when_some(keyboard, |table, (model, handler)| {
@@ -233,12 +269,17 @@ impl RenderOnce for CompactTable {
                         }
                     };
                     if let Some(id) = target {
+                        if let Some(index) =
+                            model.visible_row_ids().iter().position(|row| row == &id)
+                        {
+                            scroll.scroll_to_item(index);
+                        }
                         handler(&id, window, cx);
                     }
                     cx.stop_propagation();
                 })
             })
-            .child(table)
+            .child(table.child(body))
     }
 }
 
@@ -255,6 +296,7 @@ pub(super) fn horizontal_table(id: &'static str, table: DataTable) -> gpui::Stat
         .min_w_0()
         .w_full()
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .child(
             div()
                 .min_w(px(width))

@@ -27,6 +27,17 @@ struct State {
     ordered_ids: bool,
 }
 
+impl State {
+    fn metadata(&self) -> PacketStoreMetadata {
+        PacketStoreMetadata {
+            generation: self.generation,
+            retained_packets: self.records.len(),
+            retained_bytes: self.retained_bytes,
+            first_packet_id: self.records.front().map(|record| record.id),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PacketStore {
     retention: RetentionPolicy,
@@ -98,21 +109,23 @@ impl PacketStore {
         }
     }
     pub fn snapshot(&self) -> PacketStoreSnapshot {
-        let state = self.state.read();
+        let (metadata, records) = self.snapshot_records();
         PacketStoreSnapshot {
-            generation: state.generation,
-            retained_bytes: state.retained_bytes,
-            records: Arc::from(state.records.iter().cloned().collect::<Vec<_>>()),
+            generation: metadata.generation,
+            retained_bytes: metadata.retained_bytes,
+            records: records.into(),
         }
     }
-    pub fn metadata(&self) -> PacketStoreMetadata {
+
+    /// Copies records and metadata under one read lock. Single consumers can
+    /// filter this vector in place without cloning a shared snapshot again.
+    pub fn snapshot_records(&self) -> (PacketStoreMetadata, Vec<PacketRecord>) {
         let state = self.state.read();
-        PacketStoreMetadata {
-            generation: state.generation,
-            retained_packets: state.records.len(),
-            retained_bytes: state.retained_bytes,
-            first_packet_id: state.records.front().map(|record| record.id),
-        }
+        (state.metadata(), state.records.iter().cloned().collect())
+    }
+
+    pub fn metadata(&self) -> PacketStoreMetadata {
+        self.state.read().metadata()
     }
     /// Returns retained records appended after a previous generation.
     ///
@@ -298,6 +311,19 @@ mod tests {
     fn oversized_packet_is_rejected() {
         let store = PacketStore::new(RetentionPolicy::MaxBytes(5));
         assert!(!store.append(record(1, 10)).retained);
+    }
+
+    #[test]
+    fn owned_snapshot_keeps_the_generation_and_records_together() {
+        let store = PacketStore::new(RetentionPolicy::MaxPackets(1));
+        store.append(record(1, 10));
+        let (metadata, records) = store.snapshot_records();
+        store.append(record(2, 20));
+        assert_eq!(metadata.generation, 1);
+        assert_eq!(metadata.retained_bytes, 10);
+        assert_eq!(metadata.first_packet_id, Some(records[0].id));
+        assert_eq!(records[0].id, PacketId(1));
+        assert_eq!(store.metadata().generation, 2);
     }
 
     #[test]

@@ -11,11 +11,11 @@ repository.workspace = true
 [dependencies]
 clap.workspace = true
 crossbeam-channel.workspace = true
-url = "2"
+url = "2.5.9"
 directories.workspace = true
 gpui.workspace = true
 guic.workspace = true
-nexray-ui = { path = "../nexray-ui" }
+nexray-ui = { version = "0.1", path = "../nexray-ui" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
