@@ -2,14 +2,12 @@
 resolver = "2"
 members = [
     "crates/nexray-app",
+    "crates/nexray-analysis",
     "crates/nexray-core",
     "crates/nexray-capture",
     "crates/nexray-packet",
     "crates/nexray-filter",
-    "crates/nexray-flow",
-    "crates/nexray-store",
     "crates/nexray-file",
-    "crates/nexray-stats",
     "crates/nexray-ui",
     "xtask",
 ]

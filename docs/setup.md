@@ -6,10 +6,18 @@ which you have permission to capture traffic.
 
 ## macOS
 
-Install the Xcode command line tools and the Rust toolchain selected by
-`rust-toolchain.toml`. Live capture requires access to BPF devices; ask your
-administrator to configure that access. Loopback and raw-IP point-to-point
-interfaces are not supported.
+Install Xcode with the Metal toolchain and the Rust toolchain selected by
+`rust-toolchain.toml`. The macOS build compiles GPU shaders. Verify that the
+active Xcode installation provides both tools before building.
+
+```sh
+xcrun -sdk macosx metal --version
+xcrun -sdk macosx --find metallib
+```
+
+Live capture requires access to BPF devices. Ask your administrator to
+configure that access. Loopback and raw-IP point-to-point interfaces are
+unsupported.
 
 ## Linux
 

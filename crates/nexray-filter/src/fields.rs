@@ -1,0 +1,250 @@
+use nexray_core::ProtocolId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum FieldType {
+    Boolean,
+    Integer,
+    IpAddress,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum FieldId {
+    FrameNumber,
+    FrameLength,
+    Protocol,
+    EthernetSource,
+    EthernetDestination,
+    EthernetType,
+    VlanId,
+    ArpOpcode,
+    IpSource,
+    IpDestination,
+    Ipv6Source,
+    Ipv6Destination,
+    IcmpType,
+    IcmpCode,
+    TcpSourcePort,
+    TcpDestinationPort,
+    TcpSyn,
+    TcpAck,
+    TcpRst,
+    UdpSourcePort,
+    UdpDestinationPort,
+    DnsQueryName,
+    DnsQueryType,
+    DhcpMessageType,
+    GreProtocolType,
+    VxlanVni,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FieldDescriptor {
+    pub id: FieldId,
+    pub name: &'static str,
+    pub value_type: FieldType,
+    pub protocol: ProtocolId,
+    pub description: &'static str,
+}
+
+const fn field(
+    id: FieldId,
+    name: &'static str,
+    value_type: FieldType,
+    protocol: ProtocolId,
+    description: &'static str,
+) -> FieldDescriptor {
+    FieldDescriptor {
+        id,
+        name,
+        value_type,
+        protocol,
+        description,
+    }
+}
+
+pub const FIELD_REGISTRY: &[FieldDescriptor] = &[
+    field(
+        FieldId::FrameNumber,
+        "frame.number",
+        FieldType::Integer,
+        ProtocolId::Ethernet,
+        "Stable packet number",
+    ),
+    field(
+        FieldId::FrameLength,
+        "frame.len",
+        FieldType::Integer,
+        ProtocolId::Ethernet,
+        "Original frame length",
+    ),
+    field(
+        FieldId::Protocol,
+        "protocol",
+        FieldType::Text,
+        ProtocolId::Ethernet,
+        "Highest decoded protocol",
+    ),
+    field(
+        FieldId::EthernetSource,
+        "eth.src",
+        FieldType::Text,
+        ProtocolId::Ethernet,
+        "Ethernet source address",
+    ),
+    field(
+        FieldId::EthernetDestination,
+        "eth.dst",
+        FieldType::Text,
+        ProtocolId::Ethernet,
+        "Ethernet destination address",
+    ),
+    field(
+        FieldId::EthernetType,
+        "eth.type",
+        FieldType::Integer,
+        ProtocolId::Ethernet,
+        "Ethernet type value",
+    ),
+    field(
+        FieldId::VlanId,
+        "vlan.id",
+        FieldType::Integer,
+        ProtocolId::Vlan,
+        "VLAN identifier",
+    ),
+    field(
+        FieldId::ArpOpcode,
+        "arp.opcode",
+        FieldType::Integer,
+        ProtocolId::Arp,
+        "ARP operation code",
+    ),
+    field(
+        FieldId::IpSource,
+        "ip.src",
+        FieldType::IpAddress,
+        ProtocolId::Ipv4,
+        "IP source address",
+    ),
+    field(
+        FieldId::IpDestination,
+        "ip.dst",
+        FieldType::IpAddress,
+        ProtocolId::Ipv4,
+        "IP destination address",
+    ),
+    field(
+        FieldId::Ipv6Source,
+        "ipv6.src",
+        FieldType::IpAddress,
+        ProtocolId::Ipv6,
+        "IPv6 source address",
+    ),
+    field(
+        FieldId::Ipv6Destination,
+        "ipv6.dst",
+        FieldType::IpAddress,
+        ProtocolId::Ipv6,
+        "IPv6 destination address",
+    ),
+    field(
+        FieldId::IcmpType,
+        "icmp.type",
+        FieldType::Integer,
+        ProtocolId::Icmp,
+        "ICMP or ICMPv6 message type",
+    ),
+    field(
+        FieldId::IcmpCode,
+        "icmp.code",
+        FieldType::Integer,
+        ProtocolId::Icmp,
+        "ICMP or ICMPv6 message code",
+    ),
+    field(
+        FieldId::TcpSourcePort,
+        "tcp.src_port",
+        FieldType::Integer,
+        ProtocolId::Tcp,
+        "TCP source port",
+    ),
+    field(
+        FieldId::TcpDestinationPort,
+        "tcp.dst_port",
+        FieldType::Integer,
+        ProtocolId::Tcp,
+        "TCP destination port",
+    ),
+    field(
+        FieldId::TcpSyn,
+        "tcp.flags.syn",
+        FieldType::Boolean,
+        ProtocolId::Tcp,
+        "TCP SYN flag",
+    ),
+    field(
+        FieldId::TcpAck,
+        "tcp.flags.ack",
+        FieldType::Boolean,
+        ProtocolId::Tcp,
+        "TCP ACK flag",
+    ),
+    field(
+        FieldId::TcpRst,
+        "tcp.flags.rst",
+        FieldType::Boolean,
+        ProtocolId::Tcp,
+        "TCP RST flag",
+    ),
+    field(
+        FieldId::UdpSourcePort,
+        "udp.src_port",
+        FieldType::Integer,
+        ProtocolId::Udp,
+        "UDP source port",
+    ),
+    field(
+        FieldId::UdpDestinationPort,
+        "udp.dst_port",
+        FieldType::Integer,
+        ProtocolId::Udp,
+        "UDP destination port",
+    ),
+    field(
+        FieldId::DnsQueryName,
+        "dns.qname",
+        FieldType::Text,
+        ProtocolId::Dns,
+        "DNS query name",
+    ),
+    field(
+        FieldId::DnsQueryType,
+        "dns.qtype",
+        FieldType::Integer,
+        ProtocolId::Dns,
+        "DNS query type",
+    ),
+    field(
+        FieldId::DhcpMessageType,
+        "dhcp.type",
+        FieldType::Integer,
+        ProtocolId::Dhcp,
+        "DHCP message type option",
+    ),
+    field(
+        FieldId::GreProtocolType,
+        "gre.protocol",
+        FieldType::Integer,
+        ProtocolId::Gre,
+        "GRE encapsulated protocol type",
+    ),
+    field(
+        FieldId::VxlanVni,
+        "vxlan.vni",
+        FieldType::Integer,
+        ProtocolId::Vxlan,
+        "VXLAN network identifier",
+    ),
+];

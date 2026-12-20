@@ -1,7 +1,22 @@
 //! Regression coverage for UI and session state.
 
+use super::analysis_views::{analysis_page_bounds, analysis_pager};
+use super::file_actions::capture_destination_format;
+use super::inspector::{clipboard_ascii, clipboard_hex};
+use super::packet_list::{
+    SearchDirection, packet_rows_from_records, packet_rows_with_time, set_import_time_mode,
+};
+#[cfg(unix)]
+use super::recovery::remove_recovery_after_save;
+use super::settings::load_settings_with_recovery;
+use super::workspace::{fitted_bytes_per_row, fitted_columns};
 use super::*;
-use gpui::TestAppContext;
+use gpui::{Focusable as _, IntoElement, Render, TestAppContext};
+use nexray_capture::CaptureError;
+use nexray_core::{CaptureCounters, CaptureFileFormat, RetentionPolicy};
+use nexray_file::CaptureFileError;
+use nexray_filter::compile;
+use std::fs;
 
 struct MemorySettings;
 
@@ -1138,6 +1153,11 @@ fn documented_filters_match_the_sample_capture() {
     .expect("bundled sample");
     let snapshot = session.store.snapshot();
     assert_eq!(snapshot.records.len(), 636);
+    assert_eq!(session.flows.len(), 70);
+    let stats = session.statistics.snapshot();
+    assert_eq!(stats.total_packets, 636);
+    assert_eq!(stats.total_bytes, 69_986);
+
     // Independently checked against TShark using its equivalent field names.
     for (source, expected) in [
         ("tcp.dst_port == 80", 160),
@@ -1267,6 +1287,111 @@ fn inspector_tracks_keyboard_pages_and_byte_selection(cx: &mut TestAppContext) {
         assert!(session.view.expanded_detail_nodes.is_empty());
         assert!(session.expanded_detail_types.contains("Ethernet II"));
     });
+}
+
+#[gpui::test]
+fn menu_dialogs_are_centered_over_the_workspace(cx: &mut TestAppContext) {
+    let root = root(cx);
+    root.update(cx, |root, _| root.live_session = Some(live_session()));
+    let (_, cx) = cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    cx.update(|window, cx| root.focus_handle(cx).focus(window, cx));
+    for (width, height) in [(900.0, 600.0), (1440.0, 960.0)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let table = cx.debug_bounds("packet-table").expect("packet table");
+        for (view, expected_width) in [
+            (UtilityView::About, 480.0),
+            (UtilityView::Settings, 640.0),
+            (UtilityView::Diagnostics, 680.0),
+            (UtilityView::FilterHelp, 840.0),
+        ] {
+            match view {
+                UtilityView::About => cx.dispatch_action(ShowAbout),
+                UtilityView::Settings => cx.dispatch_action(ShowSettings),
+                UtilityView::Diagnostics => cx.dispatch_action(ShowDiagnostics),
+                UtilityView::FilterHelp => cx.dispatch_action(ShowFilterHelp),
+            }
+            assert_eq!(cx.debug_bounds("packet-table"), Some(table));
+            let dialog = cx.debug_bounds("utility-dialog").expect("dialog");
+            let close = cx.debug_bounds("guic-button-Close").expect("close button");
+            assert!(dialog.contains(&close.center()));
+            assert!(dialog.left() >= px(16.0) && dialog.top() >= px(16.0));
+            assert!((dialog.center().x - px(width / 2.0)).abs() <= px(1.0));
+            assert!((dialog.center().y - px(height / 2.0)).abs() <= px(1.0));
+            assert_eq!(dialog.size.width, px(expected_width));
+            if view == UtilityView::FilterHelp {
+                let first = cx
+                    .debug_bounds("guic-data-table-row-frame.number")
+                    .expect("first field");
+                assert!(dialog.contains(&first.center()));
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position: first.center(),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-120.0))),
+                    ..Default::default()
+                });
+                let moved = cx
+                    .debug_bounds("guic-data-table-row-frame.number")
+                    .expect("scrolled field");
+                assert!(moved.top() < first.top());
+                assert_eq!(cx.debug_bounds("guic-button-Close"), Some(close));
+            }
+            if view == UtilityView::About {
+                cx.simulate_click(close.center(), gpui::Modifiers::none());
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            assert!(cx.debug_bounds("utility-dialog").is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn settings_dialog_owns_its_controls_over_the_interface_picker(cx: &mut TestAppContext) {
+    let root = root(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| guic::core::Root::new(root.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.0), px(600.0)));
+    cx.update(|window, cx| root.focus_handle(cx).focus(window, cx));
+    cx.dispatch_action(ShowSettings);
+    let dialog = cx.debug_bounds("utility-dialog").expect("dialog");
+    cx.simulate_keystrokes("tab enter");
+    assert!(
+        cx.debug_bounds("guic-select-menu-theme-preference")
+            .is_some()
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(
+        cx.debug_bounds("guic-select-menu-theme-preference")
+            .is_none()
+    );
+    let trigger = cx
+        .debug_bounds("guic-select-trigger-retention-mode")
+        .expect("retention selector");
+    assert!(dialog.contains(&trigger.center()));
+    cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+    let packets = cx
+        .debug_bounds("guic-select-item-2")
+        .expect("packet limit option");
+    cx.simulate_click(packets.center(), gpui::Modifiers::none());
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.settings_file.settings.retention,
+            RetentionPolicy::MaxPackets(1_000_000)
+        );
+        assert!(!root.retention_mode_expanded);
+    });
+    let limit = cx
+        .debug_bounds("guic-input-number-Capture retention limit")
+        .expect("packet limit");
+    let dialog = cx
+        .debug_bounds("utility-dialog")
+        .expect("settings remain open");
+    assert!(dialog.contains(&limit.bottom_right()));
+    let selector = cx
+        .debug_bounds("guic-select-trigger-retention-mode")
+        .expect("retention selector");
+    assert_eq!(selector.center().y, limit.center().y);
+    cx.simulate_click(gpui::point(px(12.0), px(100.0)), gpui::Modifiers::none());
+    assert!(cx.debug_bounds("utility-dialog").is_none());
 }
 
 #[gpui::test]

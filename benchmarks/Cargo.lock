@@ -2549,19 +2549,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexray-analysis"
+version = "0.1.0"
+dependencies = [
+ "nexray-core",
+ "parking_lot",
+ "serde",
+]
+
+[[package]]
 name = "nexray-benchmarks"
 version = "0.0.0"
 dependencies = [
  "bytes",
  "criterion",
  "memory-stats",
+ "nexray-analysis",
  "nexray-core",
  "nexray-file",
  "nexray-filter",
- "nexray-flow",
  "nexray-packet",
- "nexray-stats",
- "nexray-store",
  "nexray-ui",
 ]
 
@@ -2614,14 +2621,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexray-flow"
-version = "0.1.0"
-dependencies = [
- "nexray-core",
- "serde",
-]
-
-[[package]]
 name = "nexray-packet"
 version = "0.1.0"
 dependencies = [
@@ -2629,21 +2628,6 @@ dependencies = [
  "nex-packet",
  "nexray-core",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "nexray-stats"
-version = "0.1.0"
-dependencies = [
- "nexray-core",
-]
-
-[[package]]
-name = "nexray-store"
-version = "0.1.0"
-dependencies = [
- "nexray-core",
- "parking_lot",
 ]
 
 [[package]]
@@ -2656,14 +2640,12 @@ dependencies = [
  "guic",
  "guic-gpui",
  "libc",
+ "nexray-analysis",
  "nexray-capture",
  "nexray-core",
  "nexray-file",
  "nexray-filter",
- "nexray-flow",
  "nexray-packet",
- "nexray-stats",
- "nexray-store",
  "parking_lot",
  "serde",
  "serde_json",

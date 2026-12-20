@@ -153,7 +153,7 @@ impl NexrayRoot {
     }
 
     pub(super) fn session_counts(&self) -> Option<String> {
-        if self.interface_selection_open || self.utility_view.is_some() {
+        if self.interface_selection_open {
             return None;
         }
         let (view, store, flows) = if let Some(session) = &self.live_session {

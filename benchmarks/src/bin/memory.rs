@@ -1,11 +1,11 @@
 //! Isolated resident-memory regression checks for retained packets and churn.
 
 use bytes::Bytes;
+use nexray_analysis::flow::FlowAggregator;
+use nexray_analysis::stats::StatisticsAggregator;
+use nexray_analysis::store::PacketStore;
 use nexray_core::{CaptureTimestamp, PacketId, ProtocolId, RetentionPolicy};
-use nexray_flow::FlowAggregator;
 use nexray_packet::decode_packet;
-use nexray_stats::StatisticsAggregator;
-use nexray_store::PacketStore;
 use std::error::Error;
 use std::hint::black_box;
 
