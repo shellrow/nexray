@@ -429,18 +429,12 @@ impl NexrayRoot {
                     .rows(nexray_filter::FIELD_REGISTRY.iter().map(|field| DataRow::new(field.name,
                         vec![field.name.to_owned(), format!("{:?}", field.value_type), field.description.to_owned()])).collect())))
                 .into_any_element(),
-            UtilityView::About => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Label::new(format!("Nexray {}", env!("CARGO_PKG_VERSION"))))
-                .child(Label::new(
-                    "A native packet capture and analysis application built in Rust.",
-                ))
-                .child(Label::new(
-                    "Capture permissions and backend availability depend on the operating system.",
-                ))
-                .into_any_element(),
+            UtilityView::About => Label::new(format!(
+                "Version {}\nRelease Date {}\nCopyright © Shintaro Ito",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("NEXRAY_RELEASE_DATE").unwrap_or("Unreleased")
+            ))
+            .into_any_element(),
         }
     }
 
