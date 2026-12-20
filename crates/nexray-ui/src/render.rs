@@ -100,9 +100,7 @@ impl Render for NexrayRoot {
                 .map(|row| DataRow::new(row.id.to_string(), row.cells.to_vec()))
                 .collect::<Vec<_>>()
         });
-        let body = if let Some(utility_view) = self.utility_view {
-            self.utility_panel(utility_view, cx)
-        } else if let Some((session, store, source)) = self
+        let body = if let Some((session, store, source)) = self
             .live_session
             .as_ref()
             .map(|s| (&s.analysis, &s.store, &s.source))
@@ -275,7 +273,7 @@ impl Render for NexrayRoot {
                             ),
                     ),
                 )
-                .child(div().py_2().px_2().bg(theme.muted()).rounded(px(theme.radius.md)).child(self.capture_options(cx)))
+                .child(div().py_2().px_2().bg(theme.muted()).rounded(px(theme.radius.md)).child(self.capture_options(false, cx)))
                 .when_some(load_preview_rows, |home, rows| {
                     home.child(
                         div()
@@ -389,7 +387,7 @@ impl Render for NexrayRoot {
                     cx.notify();
                     return;
                 }
-                this.utility_view = None;
+                this.set_utility_view(None);
                 this.interface_selection_open = false;
                 cx.notify();
                 let focus = this.packet_search_input.read(cx).focus_handle(cx);
@@ -399,29 +397,19 @@ impl Render for NexrayRoot {
                 this.jump_to_latest(cx);
             }))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
-                this.workspace_focus.focus(window, cx);
-                this.utility_view = Some(UtilityView::Settings);
-                cx.notify();
+                this.open_utility(UtilityView::Settings, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowDiagnostics, window, cx| {
-                this.workspace_focus.focus(window, cx);
-                this.utility_view = Some(UtilityView::Diagnostics);
-                cx.notify();
+                this.open_utility(UtilityView::Diagnostics, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowFilterHelp, window, cx| {
-                this.workspace_focus.focus(window, cx);
-                this.utility_view = Some(UtilityView::FilterHelp);
-                cx.notify();
+                this.open_utility(UtilityView::FilterHelp, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
-                this.workspace_focus.focus(window, cx);
-                this.utility_view = Some(UtilityView::About);
-                cx.notify();
+                this.open_utility(UtilityView::About, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseUtilityView, window, cx| {
-                this.workspace_focus.focus(window, cx);
-                this.utility_view = None;
-                cx.notify();
+                this.close_utility(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowPackets, window, cx| {
                 this.show_analysis(AnalysisTab::Packets, window, cx);
@@ -491,7 +479,7 @@ impl Render for NexrayRoot {
         let filter_error = self
             .filter_error
             .as_ref()
-            .filter(|_| !self.interface_selection_open && self.utility_view.is_none());
+            .filter(|_| !self.interface_selection_open);
         let footer_status = if let Some(operation) = &self.save_operation {
             let progress = *operation.progress.lock();
             format!(
@@ -607,5 +595,8 @@ impl Render for NexrayRoot {
                     }),
             );
         root.child(content)
+            .when_some(self.utility_view, |root, view| {
+                root.child(self.utility_dialog(view, window, cx))
+            })
     }
 }

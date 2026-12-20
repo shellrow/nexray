@@ -240,7 +240,7 @@ impl NexrayRoot {
                         }
                         this.live_session = None;
                         this.status_message = format!("Opened {} packets", session.store.len());
-                        this.utility_view = None;
+                        this.set_utility_view(None);
                         this.session = Some(session);
                         this.reset_session_controls(cx);
                         this.startup_error = None;

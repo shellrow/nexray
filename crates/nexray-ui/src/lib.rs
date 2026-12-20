@@ -321,6 +321,11 @@ impl NexrayRoot {
                 "snapshot",
                 "retention",
                 "retention-mode",
+                "utility-close",
+                "settings-promiscuous",
+                "settings-snapshot",
+                "settings-retention",
+                "settings-retention-mode",
                 "theme-preference",
                 "time-display-mode",
                 "recent-display-filters",
@@ -551,7 +556,7 @@ impl NexrayRoot {
             session.refresh(self.settings_file.settings.time_display_mode);
         }
         self.interface_selection_open = true;
-        self.utility_view = None;
+        self.set_utility_view(None);
         self.refresh_interfaces();
         self.status_message =
             "Select a capture interface · current session retained in memory".to_owned();
@@ -801,7 +806,7 @@ impl NexrayRoot {
     }
 
     fn show_analysis(&mut self, tab: AnalysisTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.utility_view = None;
+        self.set_utility_view(None);
         self.set_analysis_tab(tab);
         if tab == AnalysisTab::Packets && self.active_session_id().is_some() {
             self.control_focus["packets"].focus(window, cx);

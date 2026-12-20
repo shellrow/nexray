@@ -4,7 +4,14 @@ use super::settings::apply_theme_preference;
 use super::{NexrayRoot, PacketColumnSettings, ThemePreference, UtilityView, supported};
 use gpui::IntoElement;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    Context, InteractiveElement as _, KeyDownEvent, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use guic::core::{
+    AccessibilityElementExt as _, AccessibilityProps, FocusTrap, OverlayPriority, Role,
+    overlay_portal,
+};
 use guic::prelude::{
     Button, Checkbox, ComponentSize, DataColumn, DataRow, DataTable, InputNumber, Label, Select,
     SelectItem, Theme,
@@ -13,7 +20,11 @@ use nexray_capture::NexrayInterface;
 use nexray_core::RetentionPolicy;
 
 impl NexrayRoot {
-    pub(super) fn capture_options(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn capture_options(&self, in_settings: bool, cx: &mut Context<Self>) -> gpui::Div {
+        // The interface picker stays mounted behind Settings.
+        let focus = |home: &str, settings: &str| {
+            self.control_focus[if in_settings { settings } else { home }].clone()
+        };
         let promiscuous_root = cx.weak_entity();
         let snapshot_root = cx.weak_entity();
         let retention_mode_root = cx.weak_entity();
@@ -24,14 +35,14 @@ impl NexrayRoot {
                 RetentionPolicy::MaxBytes(bytes) => (1, bytes / (1024 * 1024), "MiB", 64, 8192),
                 RetentionPolicy::MaxPackets(packets) => (2, packets, "packets", 1_000, 10_000_000),
             };
-        div()
+        let options = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
             .child(
                 Checkbox::new("promiscuous-mode")
-                    .focusable(self.control_focus["promiscuous"].clone())
+                    .focusable(focus("promiscuous", "settings-promiscuous"))
                     .label("Promiscuous")
                     .size(ComponentSize::Small)
                     .checked(self.capture_promiscuous)
@@ -49,7 +60,7 @@ impl NexrayRoot {
             .child(
                 div().w(px(166.0)).flex_shrink_0().child(
                     InputNumber::new("Application snapshot length")
-                        .focusable(self.control_focus["snapshot"].clone())
+                        .focusable(focus("snapshot", "settings-snapshot"))
                         .size(ComponentSize::Small)
                         .range(64.0, 1024.0)
                         .value(f64::from(
@@ -66,18 +77,31 @@ impl NexrayRoot {
                             });
                         }),
                 ),
-            )
+            );
+        let retention = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
             .child(Label::new("Retention"))
             .child(
                 div()
                     .text_size(px(Theme::global(cx).typography.text_sm))
                     .child(
                         Select::new("retention-mode")
-                            .focusable(self.control_focus["retention-mode"].clone())
+                            .overlay_priority(if in_settings {
+                                OverlayPriority::MODAL + 1
+                            } else {
+                                OverlayPriority::FLOATING
+                            })
+                            .focusable(focus("retention-mode", "settings-retention-mode"))
                             .accessible_label("Capture retention policy")
                             .size(ComponentSize::Small)
                             .selected(Some(retention_mode))
-                            .expanded(self.retention_mode_expanded)
+                            .expanded(
+                                self.retention_mode_expanded
+                                    && (in_settings || self.utility_view.is_none()),
+                            )
                             .items(vec![
                                 SelectItem::new("unlimited", "Unlimited"),
                                 SelectItem::new("bytes", "Maximum bytes"),
@@ -111,7 +135,7 @@ impl NexrayRoot {
                         .flex_shrink_0()
                         .child(
                             InputNumber::new("Capture retention limit")
-                                .focusable(self.control_focus["retention"].clone())
+                                .focusable(focus("retention", "settings-retention"))
                                 .size(ComponentSize::Small)
                                 .range(retention_min as f64, retention_max as f64)
                                 .value(retention_value as f64)
@@ -132,17 +156,119 @@ impl NexrayRoot {
                                 }),
                         ),
                 )
-            })
+            });
+        options.child(retention)
     }
 
-    pub(super) fn utility_panel(&self, view: UtilityView, cx: &mut Context<Self>) -> gpui::Div {
-        let title = match view {
-            UtilityView::Settings => "Settings",
-            UtilityView::Diagnostics => "Diagnostics",
-            UtilityView::About => "About Nexray",
-            UtilityView::FilterHelp => "Display Filter Reference",
+    pub(super) fn set_utility_view(&mut self, view: Option<UtilityView>) {
+        self.utility_view = view;
+        self.theme_expanded = false;
+        self.retention_mode_expanded = false;
+        self.recent_filter_expanded = false;
+        self.time_display_expanded = false;
+    }
+
+    pub(super) fn open_utility(
+        &mut self,
+        view: UtilityView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_utility_view(Some(view));
+        self.control_focus["utility-close"].focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_utility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_utility_view(None);
+        self.workspace_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn utility_dialog(
+        &self,
+        view: UtilityView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (title, width) = match view {
+            UtilityView::Settings => ("Settings", 640.0),
+            UtilityView::Diagnostics => ("Diagnostics", 680.0),
+            UtilityView::About => ("About Nexray", 480.0),
+            UtilityView::FilterHelp => ("Display Filter Reference", 840.0),
         };
-        let content = match view {
+        let content = self.utility_content(view, cx);
+        let viewport = window.viewport_size();
+        let theme = Theme::global(cx);
+        let dialog = div()
+            .id("utility-dialog")
+            .debug_selector(|| "utility-dialog".to_owned())
+            .accessibility(AccessibilityProps::new(Role::Dialog).label(title))
+            .occlude()
+            .w(px(width))
+            .max_w(viewport.width - px(48.0))
+            .max_h((viewport.height - px(64.0)).min(px(640.0)))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_5()
+            .rounded(px(theme.radius.lg))
+            .border_1()
+            .border_color(theme.border())
+            .bg(theme.background())
+            .shadow_xl()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_utility(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(theme.typography.text_lg)).child(title))
+                    .child(
+                        Button::new("Close")
+                            .focusable(self.control_focus["utility-close"].clone())
+                            .size(ComponentSize::Small)
+                            .secondary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_utility(window, cx)),
+                            ),
+                    ),
+            )
+            .child(div().id(title).min_h_0().overflow_y_scroll().child(content));
+        let backdrop = div()
+            .id("utility-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme.foreground().opacity(0.22))
+            .on_click(cx.listener(|this, _, window, cx| this.close_utility(window, cx)));
+        overlay_portal(
+            gpui::anchored()
+                .position(gpui::point(px(0.0), px(0.0)))
+                .position_mode(gpui::AnchoredPositionMode::Window)
+                .child(FocusTrap::new(
+                    "utility-focus",
+                    div()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(backdrop)
+                        .child(dialog),
+                )),
+            OverlayPriority::MODAL,
+        )
+    }
+
+    fn utility_content(&self, view: UtilityView, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match view {
             UtilityView::Settings => div()
                 .flex()
                 .flex_col()
@@ -150,6 +276,7 @@ impl NexrayRoot {
                 .child(Label::new("Appearance"))
                 .child(
                     div().text_size(px(Theme::global(cx).typography.text_sm)).child(Select::new("theme-preference").size(ComponentSize::Small)
+                        .overlay_priority(OverlayPriority::MODAL + 1)
                         .focusable(self.control_focus["theme-preference"].clone())
                         .accessible_label("Application theme")
                         .selected(Some(match self.settings_file.settings.theme {
@@ -231,7 +358,7 @@ impl NexrayRoot {
                     Label::new("Capture defaults")
                         .secondary("Changes are saved immediately and apply to the next capture."),
                 )
-                .child(self.capture_options(cx))
+                .child(self.capture_options(true, cx))
                 .into_any_element(),
             UtilityView::Diagnostics => {
                 let counters = self
@@ -256,9 +383,6 @@ impl NexrayRoot {
                         std::env::consts::OS,
                         std::env::consts::ARCH
                     )))
-                    .child(Label::new(
-                        "Runtime: GUIC 0.7.0 / GPUI platform 0.7.0 · netdev 0.48 · nex 0.29",
-                    ))
                     .child(Label::new(backend))
                     .child(Label::new(format!("Kernel/backend drops: {}", counters.kernel_dropped.map_or_else(|| "unavailable from the active capture API".to_owned(), |value| value.to_string()))))
                     .child(Label::new(self.live_session.as_ref().map_or_else(
@@ -317,31 +441,9 @@ impl NexrayRoot {
                     "Capture permissions and backend availability depend on the operating system.",
                 ))
                 .into_any_element(),
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new(title))
-                    .child(
-                        Button::new("Close")
-                            .size(ComponentSize::Small)
-                            .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.workspace_focus.focus(window, cx);
-                                this.utility_view = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(content)
+        }
     }
+
     pub(super) fn refresh_interfaces(&mut self) {
         self.interfaces = self.services.interfaces.discover();
         if self.selected_adapter().is_none() {
