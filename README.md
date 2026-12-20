@@ -32,54 +32,53 @@ The screenshots show synthetic traffic with documentation addresses and example 
 
 *Statistics for the same sample capture.*
 
-## Try the sample
+## Installation
 
-Download [example.pcap](assets/samples/example.pcap) from this repository.
-Launch Nexray and choose **Open capture…** on the **Capture interfaces** screen
-to open the file. Offline analysis requires no capture privileges or Npcap.
+### Download from GitHub Releases (recommended)
 
-To reproduce the first screenshot, select packet 3, expand **Domain Name System**
-in **Packet details**, and select **Query Name**. Nexray highlights the 17 bytes
-that encode `www.example.com`. Choose **Statistics** to see totals for all
-636 packets.
+Open [GitHub Releases](https://github.com/shellrow/nexray/releases) and expand
+**Assets** under the latest release. Choose the package for your operating
+system and CPU architecture.
 
-## Build from source
+| Platform | Installation |
+| --- | --- |
+| macOS | Open the `.dmg` and drag **Nexray** to **Applications**. |
+| Linux | Install the `.deb` or `.rpm` with your package manager, or make the `.AppImage` executable and run it directly. |
+| Windows | Run the `.exe` installer and follow the prompts. |
 
-Build with Rust 1.95.0. `rust-toolchain.toml` selects the toolchain automatically
-with rustup. `Cargo.lock` pins dependency versions.
+Offline analysis requires no capture privileges or Npcap. For live capture,
+see the [platform setup guide](docs/setup.md) for BPF access on macOS,
+raw-packet privileges on Linux, and the Npcap-compatible runtime on Windows.
 
-### Prerequisites
+### Build from source
 
-| Platform | Build prerequisites | Live capture |
-| --- | --- | --- |
-| macOS | Xcode with the [Metal toolchain](docs/setup.md#macos) | Access to BPF devices through an administrator-approved setup |
-| Linux (X11 or Wayland) | C/C++ compiler, pkg-config, fontconfig, Wayland, and xkbcommon-x11 development libraries | Raw-packet privileges; see [Linux setup](docs/setup.md#linux) |
-| Windows | MSVC Rust toolchain, Visual Studio C++ build tools, and Windows SDK | Npcap-compatible runtime; see [Windows setup](docs/setup.md#windows) |
+#### Prerequisites
 
-See [platform setup](docs/setup.md) for dependencies and capture permissions.
+Install [rustup](https://rustup.rs/) and the
+[build dependencies for your platform](docs/setup.md). With rustup, Cargo
+automatically selects Rust 1.95.0 from `rust-toolchain.toml`. The `--locked`
+flag keeps dependency versions pinned to `Cargo.lock`.
+
+| Platform | Build requirements |
+| --- | --- |
+| macOS | Xcode with the [Metal toolchain](docs/setup.md#macos) |
+| Linux (X11 or Wayland) | C/C++ compiler, pkg-config, fontconfig, Wayland, and xkbcommon-x11 development libraries |
+| Windows | MSVC Rust toolchain, Visual Studio C++ build tools, and Windows SDK |
 
 Windows builds do not require the Npcap SDK or import library.
 
-### Build and launch
-
-From the repository root:
+#### Build and launch
 
 ```sh
-cargo build --locked --package nexray
-cargo run --locked -- assets/samples/example.pcap
+git clone https://github.com/shellrow/nexray.git
+cd nexray
+cargo build --locked --release --package nexray
+cargo run --locked --release
 ```
 
-The sample contains 636 synthetic Ethernet packets covering ARP, DNS, TCP,
-ICMP, and UDP. It was generated locally without capturing network traffic
-and is provided under the project's Apache-2.0 license.
-
-Run `cargo run --locked` to start at interface selection. To open your own file:
-
-```sh
-cargo run --locked -- path/to/capture.pcapng
-```
-
-The executable is `target/debug/nexray` (`nexray.exe` on Windows).
+The executable is `target/release/nexray` on macOS and Linux or
+`target/release/nexray.exe` on Windows. For a development build, run
+`cargo run --locked`.
 
 ## Usage
 
@@ -125,11 +124,12 @@ capture. Byte totals and size distributions use original packet lengths.
 ### Capture live traffic
 
 Select an interface and choose **Start Capture**. To start from the command
-line, replace `INTERFACE_NAME` with the identifier shown in the status bar
-after selecting a supported interface. This can differ from its display name.
+line, use the path to the Nexray executable if it is not on your `PATH`.
+Replace `INTERFACE_NAME` with the identifier shown in the status bar after
+selecting a supported interface. This can differ from its display name.
 
 ```sh
-cargo run --locked -- --interface "INTERFACE_NAME" --capture
+nexray --interface "INTERFACE_NAME" --capture
 ```
 
 `--interface` alone selects the interface without starting capture.
